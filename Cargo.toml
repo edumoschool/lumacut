@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = ["crates/lumacut-core", "crates/lumacut-media", "crates/lumacut-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+lumacut-core = { path = "crates/lumacut-core" }
+lumacut-media = { path = "crates/lumacut-media" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+log = "0.4"
+rayon = "1"
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+ab_glyph = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+panic = "abort"
+strip = true
+
+# Keep debug builds usable: pixel loops are unbearably slow at opt-level 0.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3

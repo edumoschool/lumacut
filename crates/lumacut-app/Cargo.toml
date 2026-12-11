@@ -1,0 +1,30 @@
+[package]
+name = "lumacut-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.95"
+description = "Lumacut video editor"
+build = "build.rs"
+
+[[bin]]
+name = "lumacut"
+path = "src/main.rs"
+
+[dependencies]
+lumacut-core.workspace = true
+lumacut-media.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+log.workspace = true
+crossbeam-channel.workspace = true
+parking_lot.workspace = true
+egui = { version = "0.38", default-features = false }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
+cpal = "0.18"
+rfd = "0.18"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

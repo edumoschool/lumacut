@@ -1,0 +1,4 @@
+/target
+*.lcp.tmp
+*.part.mp4
+/dist
