@@ -119,6 +119,10 @@ pub fn drag_ghost(ctx: &egui::Context) {
         DragItem::Transition(k) => k.label(),
         DragItem::Filter(f) => f.label(),
         DragItem::Solid(_) => "Color",
+        DragItem::Effect(k) => k.label(),
+        DragItem::Element(k) => k.label(),
+        DragItem::Sound(k) => k.label(),
+        DragItem::Lut(l) => l.label(),
     };
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag-ghost")));
     let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(13.0), Color32::BLACK);
@@ -147,4 +151,34 @@ pub fn tile(ui: &mut Ui, text: &str, selected: bool, size: Vec2, color: Color32)
         p.rect_stroke(rect, 6, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
     }
     resp
+}
+
+/// Library tile with a thumbnail image (letterboxed) and a caption.
+pub fn image_tile(ui: &mut Ui, text: &str, selected: bool, size: Vec2, tex: &egui::TextureHandle, hover_text: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let p = ui.painter();
+    let fill = if resp.hovered() { theme::PANEL_2.gamma_multiply(1.3) } else { theme::PANEL_2 };
+    p.rect_filled(rect, 6, fill);
+    let area = egui::Rect::from_min_size(rect.min + egui::vec2(5.0, 5.0), egui::vec2(rect.width() - 10.0, rect.height() - 27.0));
+    let s = tex.resolution_vec2();
+    let k = (area.width() / s.x).min(area.height() / s.y);
+    let r = egui::Rect::from_center_size(area.center(), s * k);
+    p.rect_filled(area, 4, theme::BG);
+    p.image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)), egui::Color32::WHITE);
+    p.text(
+        egui::pos2(rect.center().x, rect.bottom() - 11.0),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(11.5),
+        theme::TEXT,
+    );
+    if selected || resp.hovered() {
+        let c = if selected { theme::ACCENT } else { theme::ACCENT.gamma_multiply(0.6) };
+        p.rect_stroke(rect, 6, Stroke::new(if selected { 2.0 } else { 1.0 }, c), egui::StrokeKind::Inside);
+    }
+    if hover_text.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(hover_text)
+    }
 }

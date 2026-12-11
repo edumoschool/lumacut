@@ -20,9 +20,17 @@ crates/
                  model.rs      Project / Track / Clip / keyframes (serde, saved as .lcp JSON)
                  edit.rs       Timeline operations: add, move, trim, split, ripple, freeze, snapping
                  history.rs    Snapshot undo/redo
-                 anim.rs       Keyframe interpolation, in/out animations, transitions
+                 anim.rs       Keyframe interpolation, in/out/loop animations, transition modifiers + warps
                  plan.rs       "What is visible/audible at time t" → layers
                  color.rs      Color grading LUTs, filter presets, chroma key
+                 lut.rs        3D LUTs: 12 generated looks, .cube import, trilinear lookup
+                 effects.rs    Effect catalogue + glitch/retro/stylize/light/motion effects
+                 fx_extra.rs   Colour, shadow & glow, distort, weather effects; transition warps
+                               (perspective turn, ripple, stretch, film burn)
+                 elements.rs   Procedural animated elements (charts, lower thirds, markers,
+                               backgrounds) drawn with an anti-aliased SDF rasterizer
+                 sfx.rs        Synthesized sound effects (oscillators, filtered noise) → WAV
+                 presets.rs    Text style templates
                  text.rs       Text rasterizer (ab_glyph) with outline, shadow, background, typewriter
                  render.rs     Multi-threaded (rayon) CPU compositor
   lumacut-media  FFmpeg integration.
@@ -32,6 +40,8 @@ crates/
                  audio.rs      Streaming PCM reader + timeline mixer (shared by playback and export)
                  assets.rs     Filmstrip thumbnails, waveform peaks, proxy generation
                  export.rs     Export job: mix audio → WAV, composite frames → ffmpeg encoder stdin
+  lumacut-mcp    MCP server (stdio, protocol 2024-11-05 … 2026-07-28) exposing editing tools,
+                 plus `setup` to register it with Claude Desktop / Claude Code / Antigravity.
   lumacut-app    The editor UI.
                  playback.rs   Preview render thread (frame-dropping, audio-clock synced)
                  audio_out.rs  cpal output stream + audio fill thread; audio clock
@@ -51,7 +61,9 @@ crates/
 ```
 Project ──plan(t)──► [VisualLayer]* ──► FrameSource (ffmpeg readers, image cache, proxies)
                                      └─► TextRenderer (cached bitmaps)
-          ──► Compositor (rayon rows): color LUT → chroma key → transform (bilinear) → mask → blend
+          ──► Compositor (rayon rows): chroma key → colour → 3D LUT → effects → warp
+                                       → transform (bilinear) → mask → blend
+              effect layers (Adjustment clips) process the canvas composited so far
           ──► RGBA canvas ──► preview texture  |  ffmpeg encoder stdin (export)
 ```
 
@@ -59,7 +71,13 @@ Video readers run `ffmpeg -ss <src> -i file -vf setpts,fps,scale,format=rgba -f 
 in a prefetching thread. Each frame k corresponds exactly to timeline frame k, so sequential
 playback never seeks; a seek far away (or backwards) restarts the reader.
 
+Elements are rendered per frame at canvas size from their editable content (texts, values,
+colours), so they stay sharp at any export resolution.
+
 ## Audio
+
+Built-in sound effects are generated in code on first use and written to
+`%LOCALAPPDATA%\Lumacut\sounds\*.wav`; they then behave like any imported audio file.
 
 `AudioMixer` pulls stereo f32 PCM from one reader per audible clip (speed via `atempo`,
 optional `afftdn` denoise), applies volume and fades, and sums. Playback feeds a ring buffer

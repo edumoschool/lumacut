@@ -1,7 +1,9 @@
-//! Text rasterization with ab_glyph: fill, outline (disc dilation), drop
-//! shadow, background box and typewriter reveal. Output is straight-alpha RGBA.
+//! Text rasterization with ab_glyph: gradient fill, outline (disc dilation),
+//! glow, drop shadow, background box, letter spacing, typewriter reveal and
+//! per-letter animation. Output is straight-alpha RGBA.
 
-use crate::model::{TextAlign, TextContent};
+use crate::anim::{ease, ease_out_back, CharAnim};
+use crate::model::{Ease, TextAlign, TextContent};
 use crate::render::RgbaImage;
 use ab_glyph::{point, Font, FontArc, PxScale, ScaleFont};
 use std::collections::HashMap;
@@ -23,6 +25,8 @@ const WINDOWS_FONTS: &[(&str, &str)] = &[
     ("Gabriola", "Gabriola.ttf"),
     ("Georgia", "georgia.ttf"),
     ("Georgia Bold", "georgiab.ttf"),
+    ("Georgia Italic", "georgiai.ttf"),
+    ("Franklin Gothic", "framd.ttf"),
     ("Impact", "impact.ttf"),
     ("Ink Free", "Inkfree.ttf"),
     ("Lucida Console", "lucon.ttf"),
@@ -31,9 +35,12 @@ const WINDOWS_FONTS: &[(&str, &str)] = &[
     ("Segoe UI", "segoeui.ttf"),
     ("Segoe UI Bold", "segoeuib.ttf"),
     ("Segoe UI Black", "seguibl.ttf"),
+    ("Segoe UI Light", "segoeuil.ttf"),
+    ("Segoe UI Semibold", "seguisb.ttf"),
     ("Tahoma", "tahoma.ttf"),
     ("Times New Roman", "times.ttf"),
     ("Times New Roman Bold", "timesbd.ttf"),
+    ("Times New Roman Italic", "timesi.ttf"),
     ("Trebuchet MS", "trebuc.ttf"),
     ("Verdana", "verdana.ttf"),
     ("Verdana Bold", "verdanab.ttf"),
@@ -165,20 +172,76 @@ fn dilate(cov: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     out
 }
 
-/// Rasterize text for a canvas of height `canvas_h`. `reveal` (0..1) shows a
-/// prefix of the characters while keeping the final layout stable.
-pub fn render_text(font: &FontArc, tc: &TextContent, reveal: f32, canvas_h: u32) -> RgbaImage {
+/// Dynamic text state for one frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextFx {
+    /// Fraction of characters shown (typewriter).
+    pub reveal: f32,
+    /// Per-letter animation and its overall progress 0..1.
+    pub chars: Option<(CharAnim, f32)>,
+    /// Letter wave: (phase radians, amplitude in em).
+    pub wave: Option<(f32, f32)>,
+}
+
+impl Default for TextFx {
+    fn default() -> Self {
+        Self { reveal: 1.0, chars: None, wave: None }
+    }
+}
+
+impl TextFx {
+    pub const STATIC: TextFx = TextFx { reveal: 1.0, chars: None, wave: None };
+    fn moves_vertically(&self) -> bool {
+        self.wave.is_some() || matches!(self.chars, Some((CharAnim::Rise, _)) | Some((CharAnim::Pop, _)))
+    }
+}
+
+/// Separable two-pass box blur of a coverage map.
+fn blur_cov(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    if r == 0 {
+        return v.to_vec();
+    }
+    let mut a = v.to_vec();
+    let mut b = vec![0f32; v.len()];
+    let win = (2 * r + 1) as f32;
+    for _ in 0..2 {
+        for y in 0..h {
+            let row = &a[y * w..(y + 1) * w];
+            let mut sum: f32 = (0..=r).map(|k| row[k.min(w - 1)]).sum::<f32>() + row[0] * r as f32;
+            for x in 0..w {
+                b[y * w + x] = sum / win;
+                sum += row[(x + r + 1).min(w - 1)];
+                sum -= row[x.saturating_sub(r)];
+            }
+        }
+        for x in 0..w {
+            let at = |y: usize| b[y.min(h - 1) * w + x];
+            let mut sum: f32 = (0..=r).map(at).sum::<f32>() + at(0) * r as f32;
+            for y in 0..h {
+                a[y * w + x] = sum / win;
+                sum += at(y + r + 1);
+                sum -= at(y.saturating_sub(r));
+            }
+        }
+    }
+    a
+}
+
+/// Rasterize text for a canvas of height `canvas_h`. `fx.reveal` (0..1) shows
+/// a prefix of the characters while keeping the final layout stable.
+pub fn render_text(font: &FontArc, tc: &TextContent, fx: &TextFx, canvas_h: u32) -> RgbaImage {
     let k = canvas_h as f32 / 1080.0;
     let px = (tc.size * k).max(4.0);
     let sf = font.as_scaled(PxScale::from(px));
     let ascent = sf.ascent();
     let descent = sf.descent();
     let line_h = (ascent - descent + sf.line_gap()) * tc.line_spacing.max(0.5);
+    let spacing = tc.letter_spacing * px;
 
     let text = if tc.text.is_empty() { " " } else { tc.text.as_str() };
     let lines: Vec<&str> = text.split('\n').collect();
     let total_chars: usize = lines.iter().map(|l| l.chars().count()).sum();
-    let reveal_n = ((reveal.clamp(0.0, 1.0) * total_chars as f32).ceil() as usize).min(total_chars);
+    let reveal_n = ((fx.reveal.clamp(0.0, 1.0) * total_chars as f32).ceil() as usize).min(total_chars);
 
     // Measure.
     let widths: Vec<f32> = lines
@@ -189,7 +252,7 @@ pub fn render_text(font: &FontArc, tc: &TextContent, reveal: f32, canvas_h: u32)
             for ch in l.chars() {
                 let id = sf.glyph_id(ch);
                 if let Some(p) = prev {
-                    w += sf.kern(p, id);
+                    w += sf.kern(p, id) + spacing;
                 }
                 w += sf.h_advance(id);
                 prev = Some(id);
@@ -201,10 +264,13 @@ pub fn render_text(font: &FontArc, tc: &TextContent, reveal: f32, canvas_h: u32)
     let text_h = (ascent - descent) + (lines.len().saturating_sub(1)) as f32 * line_h;
 
     let outline = tc.outline_width.max(0.0) * k;
+    let glow = tc.glow.max(0.0) * k;
     let shadow_off = if tc.shadow { (px * 0.05).max(2.0) } else { 0.0 };
     let bg_pad = if tc.background.is_some() { px * 0.3 } else { 0.0 };
-    let pad = (outline + shadow_off + bg_pad + 2.0).ceil();
-    let w = (max_w + pad * 2.0).ceil().max(1.0) as usize;
+    let motion_pad = if fx.moves_vertically() { px * 0.8 } else { 0.0 };
+    let pad_x = (outline + shadow_off + bg_pad + glow * 1.6 + 2.0).ceil();
+    let pad = (pad_x + motion_pad).ceil();
+    let w = (max_w + pad_x * 2.0).ceil().max(1.0) as usize;
     let h = (text_h + pad * 2.0).ceil().max(1.0) as usize;
 
     // Coverage.
@@ -212,7 +278,7 @@ pub fn render_text(font: &FontArc, tc: &TextContent, reveal: f32, canvas_h: u32)
     let mut gi = 0usize;
     for (li, line) in lines.iter().enumerate() {
         let lw = widths[li];
-        let x0 = pad
+        let x0 = pad_x
             + match tc.align {
                 TextAlign::Left => 0.0,
                 TextAlign::Center => (max_w - lw) / 2.0,
@@ -224,10 +290,36 @@ pub fn render_text(font: &FontArc, tc: &TextContent, reveal: f32, canvas_h: u32)
         for ch in line.chars() {
             let id = sf.glyph_id(ch);
             if let Some(p) = prev {
-                x += sf.kern(p, id);
+                x += sf.kern(p, id) + spacing;
             }
-            if gi < reveal_n {
-                let g = id.with_scale_and_position(PxScale::from(px), point(x, baseline));
+            let adv = sf.h_advance(id);
+            // Per-letter state: vertical offset, opacity, scale.
+            let (mut dy, mut alpha, mut scale) = (0.0f32, 1.0f32, 1.0f32);
+            if let Some((anim, q)) = fx.chars {
+                let n = total_chars.max(1) as f32;
+                let qi = (q * 2.0 - gi as f32 / n).clamp(0.0, 1.0);
+                match anim {
+                    CharAnim::Rise => {
+                        dy = (1.0 - ease(Ease::EaseOut, qi)) * px * 0.7;
+                        alpha = qi;
+                    }
+                    CharAnim::Fade => alpha = qi,
+                    CharAnim::Pop => {
+                        scale = ease_out_back(qi).max(0.0);
+                        alpha = (qi * 2.0).min(1.0);
+                    }
+                }
+            }
+            if let Some((phase, amp)) = fx.wave {
+                dy += (phase - gi as f32 * 0.55).sin() * amp * px;
+            }
+            if gi < reveal_n && alpha > 0.0 && scale > 0.01 {
+                // Scale about the glyph centre.
+                let cx = x + adv / 2.0;
+                let cy = baseline - px * 0.35;
+                let gx = cx - adv * scale / 2.0;
+                let gb = cy + (baseline - cy) * scale + dy;
+                let g = id.with_scale_and_position(PxScale::from(px * scale), point(gx, gb));
                 if let Some(og) = font.outline_glyph(g) {
                     let b = og.px_bounds();
                     og.draw(|gx, gy, c| {
@@ -235,12 +327,12 @@ pub fn render_text(font: &FontArc, tc: &TextContent, reveal: f32, canvas_h: u32)
                         let yy = b.min.y as i32 + gy as i32;
                         if xx >= 0 && yy >= 0 && (xx as usize) < w && (yy as usize) < h {
                             let o = &mut cov[yy as usize * w + xx as usize];
-                            *o = o.max(c);
+                            *o = o.max(c * alpha);
                         }
                     });
                 }
             }
-            x += sf.h_advance(id);
+            x += adv;
             prev = Some(id);
             gi += 1;
         }
@@ -249,11 +341,16 @@ pub fn render_text(font: &FontArc, tc: &TextContent, reveal: f32, canvas_h: u32)
     let mut img = RgbaImage { w: w as u32, h: h as u32, data: vec![0u8; w * h * 4] };
 
     if let Some(bg) = tc.background {
-        let x0 = (pad - bg_pad).max(0.0) as usize;
+        let x0 = (pad_x - bg_pad).max(0.0) as usize;
         let y0 = (pad - bg_pad).max(0.0) as usize;
-        let x1 = ((pad + max_w + bg_pad) as usize).min(w);
+        let x1 = ((pad_x + max_w + bg_pad) as usize).min(w);
         let y1 = ((pad + text_h + bg_pad) as usize).min(h);
         let rad = bg_pad * 0.6;
+        // The box fades in with the text when letters animate.
+        let box_a = match fx.chars {
+            Some((_, q)) => (q * 3.0).min(1.0),
+            None => 1.0,
+        };
         for y in y0..y1 {
             for x in x0..x1 {
                 // Rounded corners.
@@ -264,12 +361,24 @@ pub fn render_text(font: &FontArc, tc: &TextContent, reveal: f32, canvas_h: u32)
                 let d = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
                 let a = (rad - d + 0.5).clamp(0.0, 1.0);
                 let i = (y * w + x) * 4;
-                over(&mut img.data[i..i + 4], [bg[0], bg[1], bg[2]], a * bg[3] as f32 / 255.0);
+                over(&mut img.data[i..i + 4], [bg[0], bg[1], bg[2]], a * box_a * bg[3] as f32 / 255.0);
             }
         }
     }
 
     let body = if outline > 0.0 { dilate(&cov, w, h, outline) } else { cov.clone() };
+
+    if glow > 0.0 {
+        let spread = dilate(&body, w, h, (glow * 0.35).max(1.0));
+        let halo = blur_cov(&spread, w, h, (glow * 0.5).round().max(1.0) as usize);
+        let ga = tc.glow_color[3] as f32 / 255.0;
+        let gc = [tc.glow_color[0], tc.glow_color[1], tc.glow_color[2]];
+        for (i, &c) in halo.iter().enumerate() {
+            if c > 0.003 {
+                over(&mut img.data[i * 4..i * 4 + 4], gc, (c * 1.7).min(1.0) * ga);
+            }
+        }
+    }
 
     if tc.shadow {
         let off = shadow_off.round() as usize;
@@ -298,11 +407,27 @@ pub fn render_text(font: &FontArc, tc: &TextContent, reveal: f32, canvas_h: u32)
         }
     }
 
-    let fa = tc.color[3] as f32 / 255.0;
-    let fc = [tc.color[0], tc.color[1], tc.color[2]];
-    for (i, &c) in cov.iter().enumerate() {
-        if c > 0.0 {
-            over(&mut img.data[i * 4..i * 4 + 4], fc, c * fa);
+    // Fill (optionally a vertical gradient across the text block).
+    let top = pad;
+    let span = text_h.max(1.0);
+    for y in 0..h {
+        let g = ((y as f32 - top) / span).clamp(0.0, 1.0);
+        let col = match tc.gradient {
+            Some(b) => {
+                let a = tc.color;
+                let mix = |i: usize| a[i] as f32 + (b[i] as f32 - a[i] as f32) * g;
+                [mix(0), mix(1), mix(2), mix(3)]
+            }
+            None => [tc.color[0] as f32, tc.color[1] as f32, tc.color[2] as f32, tc.color[3] as f32],
+        };
+        let fc = [col[0] as u8, col[1] as u8, col[2] as u8];
+        let fa = col[3] / 255.0;
+        for x in 0..w {
+            let c = cov[y * w + x];
+            if c > 0.0 {
+                let i = (y * w + x) * 4;
+                over(&mut img.data[i..i + 4], fc, c * fa);
+            }
         }
     }
     img
@@ -320,17 +445,21 @@ impl TextCache {
         Self { fonts, cache: HashMap::new() }
     }
 
-    pub fn get(&mut self, clip_id: u64, tc: &TextContent, reveal: f32, canvas_h: u32) -> Option<Arc<RgbaImage>> {
+    pub fn get(&mut self, clip_id: u64, tc: &TextContent, fx: &TextFx, canvas_h: u32) -> Option<Arc<RgbaImage>> {
         let total = tc.text.chars().filter(|c| *c != '\n').count().max(1);
-        let n = (reveal.clamp(0.0, 1.0) * total as f32).ceil() as usize;
-        let key = format!("{tc:?}|{n}|{canvas_h}");
+        let n = (fx.reveal.clamp(0.0, 1.0) * total as f32).ceil() as usize;
+        // Quantise animated state so a still frame hits the cache.
+        let q = |v: f32| (v * 240.0).round() as i32;
+        let chars = fx.chars.map(|(a, p)| (a, q(p)));
+        let wave = fx.wave.map(|(p, a)| (q(p), q(a)));
+        let key = format!("{tc:?}|{n}|{chars:?}|{wave:?}|{canvas_h}");
         if let Some((k, img)) = self.cache.get(&clip_id) {
             if *k == key {
                 return Some(img.clone());
             }
         }
         let font = self.fonts.get(&tc.font)?;
-        let img = Arc::new(render_text(&font, tc, reveal, canvas_h));
+        let img = Arc::new(render_text(&font, tc, fx, canvas_h));
         self.cache.insert(clip_id, (key, img.clone()));
         Some(img)
     }

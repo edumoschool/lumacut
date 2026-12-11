@@ -1,0 +1,17 @@
+[package]
+name = "lumacut-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Model Context Protocol server for the Lumacut video editor"
+
+[[bin]]
+name = "lumacut-mcp"
+path = "src/main.rs"
+
+[dependencies]
+lumacut-core.workspace = true
+lumacut-media.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+anyhow.workspace = true

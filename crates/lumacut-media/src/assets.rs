@@ -91,6 +91,17 @@ pub fn waveform(path: &str) -> Option<Vec<f32>> {
     (!peaks.is_empty()).then_some(peaks)
 }
 
+/// Where the built-in sound effects are written (%LOCALAPPDATA%\Lumacut\sounds).
+pub fn sfx_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join("Lumacut").join("sounds")
+}
+
+/// Write (once) and probe a built-in sound effect, ready to add to a project.
+pub fn sfx_asset(kind: lumacut_core::SfxKind) -> anyhow::Result<MediaAsset> {
+    Ok(lumacut_core::sfx::asset(kind, &sfx_dir())?)
+}
+
 pub fn proxy_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("Lumacut").join("proxies")

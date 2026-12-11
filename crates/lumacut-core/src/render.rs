@@ -2,6 +2,7 @@
 
 use crate::anim::Mask;
 use crate::color::{apply_chroma_key, ColorPipeline};
+use crate::effects;
 use crate::model::*;
 use crate::plan::{self, LayerSource, VisualLayer};
 use crate::text::{FontRegistry, TextCache};
@@ -65,11 +66,12 @@ pub struct LayerQuad {
 
 pub struct Compositor {
     pub text: TextCache,
+    pub elements: crate::elements::ElementCache,
 }
 
 impl Compositor {
     pub fn new(fonts: FontRegistry) -> Self {
-        Self { text: TextCache::new(fonts) }
+        Self { text: TextCache::new(fonts), elements: Default::default() }
     }
 
     /// Render the timeline at `t` into a `w`x`h` opaque image.
@@ -89,6 +91,10 @@ impl Compositor {
         let mut canvas = RgbaImage::filled(w, h, [bg[0], bg[1], bg[2], 255]);
         let mut quads = Vec::new();
         for layer in plan::visual_layers(project, t) {
+            if matches!(layer.source, LayerSource::Adjustment) {
+                apply_adjustment(&mut canvas, &layer);
+                continue;
+            }
             if let Some(q) = self.draw_layer(project, &layer, &mut canvas, src) {
                 quads.push(q);
             }
@@ -114,12 +120,21 @@ impl Compositor {
                 let img = src.frame(m, l.clip_id, *src_time, *speed, dw, dh)?;
                 (img, fw, fh)
             }
-            LayerSource::Text { content, reveal } => {
-                let img = self.text.get(l.clip_id, content, *reveal, ch)?;
+            LayerSource::Text { content, fx } => {
+                let img = self.text.get(l.clip_id, content, fx, ch)?;
                 let (w, h) = (img.w as f32, img.h as f32);
                 (img, w, h)
             }
-            LayerSource::Solid { color } => (Arc::new(RgbaImage::filled(2, 2, *color)), cw as f32, ch as f32),
+            LayerSource::Element { content, duration } => {
+                let img = crate::elements::render(content, l.local_t, *duration, cw, ch, &mut self.text.fonts, &mut self.elements);
+                (Arc::new(img), cw as f32, ch as f32)
+            }
+            LayerSource::Solid { color } => {
+                // Effects need real pixels: render solids at canvas size then.
+                let (sw, sh) = if l.effects.is_empty() { (2, 2) } else { (cw, ch) };
+                (Arc::new(RgbaImage::filled(sw, sh, *color)), cw as f32, ch as f32)
+            }
+            LayerSource::Adjustment => return None,
         };
 
         let pipeline = ColorPipeline::new(&l.color, l.filter, l.filter_strength);
@@ -134,6 +149,22 @@ impl Compositor {
             Arc::new(c)
         } else {
             img
+        };
+        let lut = l.lut.as_ref().and_then(|c| c.resolve());
+        let img = if l.effects.is_empty() && l.warp.is_none() && lut.is_none() {
+            img
+        } else {
+            let mut c = (*img).clone();
+            if let Some(t) = &lut {
+                t.apply(&mut c, l.lut_strength);
+            }
+            for e in &l.effects {
+                effects::apply(&mut c, e, l.local_t);
+            }
+            if let Some(w) = &l.warp {
+                crate::fx_extra::apply_warp(&mut c, w);
+            }
+            Arc::new(c)
         };
 
         let dw = base_w * l.scale;
@@ -191,14 +222,7 @@ impl Compositor {
             let mask_row = |px: f32| -> f32 {
                 match mask {
                     None => 1.0,
-                    Some(Mask::RevealRight(p)) => (p * fcw - px + 0.5).clamp(0.0, 1.0),
-                    Some(Mask::RevealLeft(p)) => (px - (1.0 - p) * fcw + 0.5).clamp(0.0, 1.0),
-                    Some(Mask::RevealDown(p)) => (p * fch - py + 0.5).clamp(0.0, 1.0),
-                    Some(Mask::RevealUp(p)) => (py - (1.0 - p) * fch + 0.5).clamp(0.0, 1.0),
-                    Some(Mask::Circle(r)) => {
-                        let d = ((px - fcw / 2.0).powi(2) + (py - fch / 2.0).powi(2)).sqrt();
-                        (r * half_diag - d + 0.5).clamp(0.0, 1.0)
-                    }
+                    Some(m) => mask_cov(m, px, py, fcw, fch, half_diag),
                 }
             };
             for x in minx..maxx {
@@ -259,6 +283,110 @@ impl Compositor {
         });
         Some(quad)
     }
+}
+
+/// Coverage (0..1) of a transition mask at canvas pixel centre (px, py).
+pub fn mask_cov(mask: Mask, px: f32, py: f32, fcw: f32, fch: f32, half_diag: f32) -> f32 {
+    let (cx, cy) = (fcw / 2.0, fch / 2.0);
+    let (dx, dy) = (px - cx, py - cy);
+    match mask {
+        Mask::RevealRight(p) => (p * fcw - px + 0.5).clamp(0.0, 1.0),
+        Mask::RevealLeft(p) => (px - (1.0 - p) * fcw + 0.5).clamp(0.0, 1.0),
+        Mask::RevealDown(p) => (p * fch - py + 0.5).clamp(0.0, 1.0),
+        Mask::RevealUp(p) => (py - (1.0 - p) * fch + 0.5).clamp(0.0, 1.0),
+        Mask::Circle(r) => {
+            let d = (dx * dx + dy * dy).sqrt();
+            (r * half_diag - d + 0.5).clamp(0.0, 1.0)
+        }
+        Mask::Clock(p) => {
+            if p >= 0.999 {
+                return 1.0;
+            }
+            let a = (dx.atan2(-dy) / std::f32::consts::TAU).rem_euclid(1.0);
+            let r = (dx * dx + dy * dy).sqrt().max(1.0);
+            ((p - a) * std::f32::consts::TAU * r + 0.5).clamp(0.0, 1.0)
+        }
+        Mask::BarnH(p) => (p * cx * 1.02 - dx.abs() + 0.5).clamp(0.0, 1.0),
+        Mask::BarnV(p) => (p * cy * 1.02 - dy.abs() + 0.5).clamp(0.0, 1.0),
+        Mask::Diagonal(p) => {
+            let v = (px / fcw + py / fch) / 2.0;
+            let soft = 0.08;
+            ((p * (1.0 + soft) - v) / soft).clamp(0.0, 1.0)
+        }
+        Mask::Blinds(p) => {
+            let period = fch / 10.0;
+            let f = py.rem_euclid(period);
+            (p * period - f + 0.5).clamp(0.0, 1.0)
+        }
+        Mask::Checker(p) => {
+            let cell = fch / 6.0;
+            let (gx, gy) = ((px / cell).floor() as i32, (py / cell).floor() as i32);
+            let mut h = (gx as u32).wrapping_mul(0x9E37_79B1) ^ (gy as u32).wrapping_mul(0x85EB_CA77);
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x2C1B_3C6D);
+            h ^= h >> 13;
+            let thr = h as f32 / u32::MAX as f32 * 0.7;
+            ((p - thr) / 0.3).clamp(0.0, 1.0)
+        }
+        Mask::Diamond(p) => {
+            let unit = cx.min(cy);
+            let d = dx.abs() / cx + dy.abs() / cy;
+            ((p * 2.05 - d) * unit * 0.7 + 0.5).clamp(0.0, 1.0)
+        }
+        Mask::Heart(p) => {
+            let scale = p * 3.2;
+            if scale < 1e-3 {
+                return 0.0;
+            }
+            let unit = cy * scale;
+            let f = |x: f32, y: f32| (x * x + y * y - 1.0).powi(3) - x * x * y * y * y;
+            let (x, y) = (dx / unit * 1.1, -dy / unit * 1.1 + 0.25);
+            let v = f(x, y);
+            let e = 1.1 / unit;
+            let gx = f(x + e, y) - v;
+            let gy = f(x, y + e) - v;
+            let g = (gx * gx + gy * gy).sqrt();
+            if g < 1e-9 {
+                return if v <= 0.0 { 1.0 } else { 0.0 };
+            }
+            (-v / g + 0.5).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// Process the canvas composited so far through an effect layer.
+fn apply_adjustment(canvas: &mut RgbaImage, l: &VisualLayer) {
+    let mut out = canvas.clone();
+    if let Some(p) = ColorPipeline::new(&l.color, l.filter, l.filter_strength) {
+        p.apply(&mut out);
+    }
+    if let Some(t) = l.lut.as_ref().and_then(|c| c.resolve()) {
+        t.apply(&mut out, l.lut_strength);
+    }
+    for e in &l.effects {
+        effects::apply(&mut out, e, l.local_t);
+    }
+    let (dx, dy, s, r) = l.motion;
+    effects::warp_affine(&mut out, dx, dy, s, r);
+    if l.opacity >= 0.999 && l.mask.is_none() {
+        *canvas = out;
+        return;
+    }
+    let (fcw, fch) = (canvas.w as f32, canvas.h as f32);
+    let half_diag = ((fcw / 2.0).powi(2) + (fch / 2.0).powi(2)).sqrt();
+    let w = canvas.w as usize;
+    let (opacity, mask) = (l.opacity, l.mask);
+    canvas.data.par_chunks_mut(w * 4).zip(out.data.par_chunks(w * 4)).enumerate().for_each(|(y, (row, orow))| {
+        let py = y as f32 + 0.5;
+        for x in 0..w {
+            let m = mask.map(|m| mask_cov(m, x as f32 + 0.5, py, fcw, fch, half_diag)).unwrap_or(1.0);
+            let a = opacity * m;
+            for c in 0..3 {
+                let i = x * 4 + c;
+                row[i] = (row[i] as f32 + (orow[i] as f32 - row[i] as f32) * a).round() as u8;
+            }
+        }
+    });
 }
 
 #[inline]
@@ -392,5 +520,64 @@ mod tests {
         let before = c.render(&p, 8.0, 64, 36, &mut src).pixel(5, 5)[0];
         let after = c.render(&p, 10.5, 64, 36, &mut src).pixel(5, 5)[0];
         assert!(before < mid && mid < after, "{before} {mid} {after}");
+    }
+
+    #[test]
+    fn every_transition_starts_on_a_and_ends_on_b() {
+        for kind in TransitionKind::ALL {
+            let (mut p, m) = project();
+            let _a = edit::append_media(&mut p, m).unwrap();
+            let b = edit::append_media(&mut p, m).unwrap();
+            p.clip_mut(b).unwrap().transition_in = Some(Transition { kind, duration: 1.0 });
+            p.clip_mut(b).unwrap().color.brightness = 1.0; // B renders brighter than A
+            let mut c = Compositor::new(FontRegistry::default());
+            let mut src = Solid(RgbaImage::filled(64, 36, [100, 100, 100, 255]));
+            let a_px = c.render(&p, 8.0, 64, 36, &mut src).pixel(32, 18);
+            let b_px = c.render(&p, 10.5, 64, 36, &mut src).pixel(32, 18);
+            assert!(b_px[0] > a_px[0] + 20, "{kind:?}: {a_px:?} {b_px:?}");
+            // Just before the cut point the new clip must be (almost) fully in.
+            let end = c.render(&p, 9.999, 64, 36, &mut src);
+            let mid = c.render(&p, 9.5, 64, 36, &mut src);
+            assert!(end.pixel(32, 18)[0] >= b_px[0] - 12, "{kind:?} end {:?}", end.pixel(32, 18));
+            assert!(mid.data.len() == 64 * 36 * 4);
+        }
+    }
+
+    #[test]
+    fn effect_layer_processes_layers_below() {
+        let (mut p, m) = project();
+        edit::append_media(&mut p, m).unwrap();
+        let fx = crate::effects::Effect::new(crate::effects::EffectKind::Letterbox);
+        let layer = edit::add_effect_layer(&mut p, vec![fx], 2.0, 3.0);
+        assert!(p.clip(layer).unwrap().is_adjustment());
+        let mut c = Compositor::new(FontRegistry::default());
+        let mut src = Solid(RgbaImage::filled(64, 36, [200, 200, 200, 255]));
+        assert_eq!(c.render(&p, 1.0, 64, 36, &mut src).pixel(10, 0), [200, 200, 200, 255]);
+        assert_eq!(c.render(&p, 3.0, 64, 36, &mut src).pixel(10, 0), [0, 0, 0, 255]);
+        assert_eq!(c.render(&p, 3.0, 64, 36, &mut src).pixel(10, 18), [200, 200, 200, 255]);
+    }
+
+    #[test]
+    fn every_text_style_renders() {
+        let fonts = FontRegistry::system();
+        if fonts.names().is_empty() {
+            return; // no system fonts (non-Windows CI)
+        }
+        let mut c = Compositor::new(fonts);
+        let mut src = Solid(RgbaImage::filled(8, 8, [0, 0, 0, 255]));
+        for st in crate::presets::text_styles() {
+            let mut p = Project::new("t", ProjectSettings { width: 320, height: 180, ..Default::default() });
+            p.settings.background = [0, 0, 0];
+            let id = edit::add_text(&mut p, st.content.clone(), 0.0, 4.0);
+            st.apply_to(p.clip_mut(id).unwrap());
+            // Mid-clip: every animation has finished, text must be visible.
+            let img = c.render(&p, 2.0, 320, 180, &mut src);
+            let lit = img.data.chunks(4).filter(|px| px[0] > 40 || px[1] > 40 || px[2] > 40).count();
+            assert!(lit > 50, "style {} rendered nothing", st.id);
+            // Animated frames must not panic.
+            for t in [0.05, 0.3, 3.9] {
+                c.render(&p, t, 320, 180, &mut src);
+            }
+        }
     }
 }

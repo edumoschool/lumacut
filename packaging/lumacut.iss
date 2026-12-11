@@ -78,3 +78,11 @@ Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; Val
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; Optional: let AI assistants drive Lumacut through its MCP server (off by default).
+Filename: "{app}\lumacut-mcp.exe"; Parameters: "setup claude-desktop"; Description: "Connect Lumacut to Claude Desktop (AI video editing)"; Flags: postinstall skipifsilent unchecked runhidden
+Filename: "{app}\lumacut-mcp.exe"; Parameters: "setup antigravity"; Description: "Connect Lumacut to Antigravity"; Flags: postinstall skipifsilent unchecked runhidden
+
+[UninstallRun]
+; Remove the MCP registrations this copy added (entries pointing elsewhere are kept).
+Filename: "{app}\lumacut-mcp.exe"; Parameters: "setup claude-desktop --remove"; Flags: runhidden; RunOnceId: "RemoveMcpClaude"
+Filename: "{app}\lumacut-mcp.exe"; Parameters: "setup antigravity --remove"; Flags: runhidden; RunOnceId: "RemoveMcpAgy"

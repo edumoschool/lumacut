@@ -150,6 +150,63 @@ pub fn add_text(project: &mut Project, text: TextContent, start: f64, duration: 
     id
 }
 
+/// Add an effect layer (applies `effects` to everything below it) on the
+/// top-most video track.
+pub fn add_effect_layer(project: &mut Project, effects: Vec<crate::effects::Effect>, start: f64, duration: f64) -> Id {
+    let id = project.alloc_id();
+    let name = effects.first().map(|e| e.kind.label()).unwrap_or("Effect").to_string();
+    let mut clip = Clip::new(id, name, project.settings.snap(start), duration, ClipContent::Adjustment);
+    clip.effects = effects;
+    let top = project.tracks.iter().rposition(|t| t.kind == TrackKind::Video);
+    let ti = match top {
+        Some(i) if project.tracks.iter().filter(|t| t.kind == TrackKind::Video).count() > 1 => Some(i),
+        Some(i) => Some(insert_track(project, TrackKind::Video, i + 1)),
+        None => None,
+    };
+    place_clip_on(project, clip, TrackKind::Video, ti);
+    id
+}
+
+/// Add an element. Backgrounds go on the bottom video track, everything
+/// else on the top-most one (like text).
+pub fn add_element(project: &mut Project, content: crate::elements::ElementContent, start: f64, duration: f64) -> Id {
+    let id = project.alloc_id();
+    let bg = content.kind.is_background();
+    let clip = Clip::new(id, content.kind.label(), project.settings.snap(start), duration, ClipContent::Element(content));
+    let videos = project.tracks.iter().filter(|t| t.kind == TrackKind::Video).count();
+    let ti = if bg {
+        // Under everything: reuse the bottom track if free there, else slide a new one beneath it.
+        match first_track_of(project, TrackKind::Video) {
+            Some(i) if is_free(&project.tracks[i], clip.start, clip.end(), None) && !project.tracks[i].locked => Some(i),
+            Some(i) => Some(insert_track(project, TrackKind::Video, i)),
+            None => None,
+        }
+    } else {
+        match project.tracks.iter().rposition(|t| t.kind == TrackKind::Video) {
+            Some(i) if videos > 1 => Some(i),
+            Some(i) => Some(insert_track(project, TrackKind::Video, i + 1)),
+            None => None,
+        }
+    };
+    place_clip_on(project, clip, TrackKind::Video, ti);
+    id
+}
+
+/// Add an audio asset (e.g. a built-in sound effect) at `start`, reusing the
+/// project's media entry when the same file was added before.
+pub fn add_sound(project: &mut Project, mut asset: MediaAsset, start: f64) -> Option<Id> {
+    let mid = match project.media.iter().find(|m| m.path == asset.path) {
+        Some(m) => m.id,
+        None => {
+            asset.id = project.alloc_id();
+            let id = asset.id;
+            project.media.push(asset);
+            id
+        }
+    };
+    add_media(project, mid, start, None)
+}
+
 pub fn add_solid(project: &mut Project, color: [u8; 4], start: f64, duration: f64) -> Id {
     let id = project.alloc_id();
     let clip = Clip::new(id, "Color", project.settings.snap(start), duration, ClipContent::Solid { color });

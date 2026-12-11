@@ -6,9 +6,10 @@
 .DESCRIPTION
   1. cargo build --release
   2. downloads the FFmpeg shared build (cached) and verifies its SHA-256
-  3. stages  Lumacut\lumacut.exe + ffmpeg\bin\{ffmpeg,ffprobe,*.dll} + licenses
+  3. stages  Lumacut\{lumacut,lumacut-mcp}.exe + ffmpeg\bin\{ffmpeg,ffprobe,*.dll} + licenses
   4. writes  dist\Lumacut-<ver>-win64-portable.zip
   5. compiles dist\Lumacut-<ver>-win64-setup.exe with Inno Setup 6 (ISCC.exe)
+  6. writes  dist\Lumacut-<ver>.mcpb (Claude Desktop extension for the MCP server)
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File packaging\package.ps1
@@ -23,7 +24,8 @@ param(
     [switch]$SkipBuild,
     [switch]$RefreshFfmpeg,
     [switch]$NoInstaller,
-    [switch]$NoZip
+    [switch]$NoZip,
+    [switch]$NoMcpb
 )
 
 $ErrorActionPreference = "Stop"
@@ -53,10 +55,15 @@ Step "Lumacut $Version"
 if (-not $SkipBuild) {
     Step "Building release binary"
     Push-Location $Root
-    try { Invoke-Checked "cargo" @("build", "--release", "-p", "lumacut-app") } finally { Pop-Location }
+    try {
+        Invoke-Checked "cargo" @("build", "--release", "-p", "lumacut-app", "-p", "lumacut-mcp")
+        Invoke-Checked "cargo" @("build", "--release", "-p", "lumacut-app", "--example", "icon_png")
+    } finally { Pop-Location }
 }
 $Exe = Join-Path $Root "target\release\lumacut.exe"
-if (-not (Test-Path $Exe)) { throw "Missing $Exe (build first or drop -SkipBuild)" }
+$McpExe = Join-Path $Root "target\release\lumacut-mcp.exe"
+$IconPngTool = Join-Path $Root "target\release\examples\icon_png.exe"
+foreach ($f in $Exe, $McpExe) { if (-not (Test-Path $f)) { throw "Missing $f (build first or drop -SkipBuild)" } }
 $Icon = Get-ChildItem (Join-Path $Root "target\release\build") -Recurse -Filter lumacut.ico -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 
@@ -91,7 +98,7 @@ if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
 $StageBin = Join-Path $Stage "ffmpeg\bin"
 $StageLic = Join-Path $Stage "licenses"
 New-Item -ItemType Directory -Force $StageBin, $StageLic | Out-Null
-Copy-Item $Exe $Stage
+Copy-Item $Exe, $McpExe $Stage
 # ffplay is not used by Lumacut.
 Copy-Item (Join-Path $FfDir "bin\ffmpeg.exe"), (Join-Path $FfDir "bin\ffprobe.exe") $StageBin
 Copy-Item (Join-Path $FfDir "bin\*.dll") $StageBin
@@ -154,6 +161,33 @@ if (-not $NoInstaller) {
     if ($Icon) { $isccArgs += "/DIconFile=$($Icon.FullName)" }
     $isccArgs += (Join-Path $PSScriptRoot "lumacut.iss")
     Invoke-Checked $iscc $isccArgs
+}
+
+# 6. Claude Desktop extension (.mcpb) ---------------------------------------
+if (-not $NoMcpb) {
+    $Mcpb = Join-Path $Dist "Lumacut-$Version.mcpb"
+    Step "Writing $Mcpb"
+    $McpbDir = Join-Path $Work "mcpb"
+    if (Test-Path $McpbDir) { Remove-Item $McpbDir -Recurse -Force }
+    New-Item -ItemType Directory -Force (Join-Path $McpbDir "server") | Out-Null
+    Copy-Item $McpExe (Join-Path $McpbDir "server")
+    Copy-Item (Join-Path $Root "LICENSE") $McpbDir
+    $manifest = (Get-Content (Join-Path $PSScriptRoot "mcpb-manifest.json") -Raw).Replace("@VERSION@", $Version)
+    [IO.File]::WriteAllText((Join-Path $McpbDir "manifest.json"), $manifest, (New-Object Text.UTF8Encoding $false))
+    $null = $manifest | ConvertFrom-Json   # fail early on a broken manifest
+    if (Test-Path $IconPngTool) {
+        $env:LUMACUT_FFMPEG_DIR = $StageBin
+        Invoke-Checked $IconPngTool @((Join-Path $McpbDir "icon.png"), "256")
+        Remove-Item Env:LUMACUT_FFMPEG_DIR
+    } else {
+        Write-Warning "icon_png tool missing; the extension will have no icon"
+        $j = $manifest | ConvertFrom-Json; $j.PSObject.Properties.Remove("icon")
+        [IO.File]::WriteAllText((Join-Path $McpbDir "manifest.json"), ($j | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding $false))
+    }
+    if (Test-Path $Mcpb) { Remove-Item $Mcpb -Force }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    # A .mcpb is a zip with manifest.json at its root.
+    [IO.Compression.ZipFile]::CreateFromDirectory($McpbDir, $Mcpb, [IO.Compression.CompressionLevel]::Optimal, $false)
 }
 
 Step "Done"

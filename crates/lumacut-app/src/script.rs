@@ -67,6 +67,7 @@ impl UiScript {
                     "speed" => InspTab::Speed,
                     "animation" => InspTab::Animation,
                     "effects" => InspTab::Effects,
+                    "element" => InspTab::Element,
                     _ => InspTab::Video,
                 }),
                 "left" => Step::Left(match arg {
@@ -74,6 +75,8 @@ impl UiScript {
                     "transitions" => LeftTab::Transitions,
                     "filters" => LeftTab::Filters,
                     "elements" => LeftTab::Elements,
+                    "effects" => LeftTab::Effects,
+                    "sounds" => LeftTab::Sounds,
                     _ => LeftTab::Media,
                 }),
                 "export" => Step::Export,

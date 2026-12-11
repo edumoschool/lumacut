@@ -44,7 +44,14 @@ fn discover() -> Option<FfmpegPaths> {
             }
         }
     }
-    // 3. PATH.
+    // 3. An installed copy of Lumacut (lets tools such as the MCP server,
+    //    which may live elsewhere, reuse the bundled FFmpeg).
+    for dir in installed_dirs() {
+        if let Some(p) = find_in(&dir.join("ffmpeg").join("bin")) {
+            return Some(p);
+        }
+    }
+    // 4. PATH.
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             if let Some(p) = find_in(&dir) {
@@ -53,6 +60,23 @@ fn discover() -> Option<FfmpegPaths> {
         }
     }
     None
+}
+
+/// Install locations used by the Lumacut installer (per-user, then all-users).
+pub fn installed_dirs() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(d) = std::env::var_os("LOCALAPPDATA") {
+        v.push(Path::new(&d).join("Programs").join("Lumacut"));
+    }
+    for var in ["ProgramFiles", "ProgramW6432"] {
+        if let Some(d) = std::env::var_os(var) {
+            let p = Path::new(&d).join("Lumacut");
+            if !v.contains(&p) {
+                v.push(p);
+            }
+        }
+    }
+    v
 }
 
 pub fn paths() -> Option<&'static FfmpegPaths> {
@@ -73,21 +97,41 @@ fn hide_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
-/// `ffmpeg -hide_banner -nostdin -loglevel error` with stdin/stderr nulled.
+/// `ffmpeg -hide_banner -loglevel error` with all stdio nulled (callers pipe
+/// what they need). Never inheriting stdout matters for the MCP server, whose
+/// stdout is the protocol channel.
 pub fn ffmpeg() -> Command {
     let bin = paths().map(|p| p.ffmpeg.clone()).unwrap_or_else(|| PathBuf::from(exe_name("ffmpeg")));
     let mut c = Command::new(bin);
     hide_window(&mut c);
     c.args(["-hide_banner", "-loglevel", "error"]);
-    c.stdin(Stdio::null()).stderr(Stdio::null());
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     c
+}
+
+/// Encode an RGBA buffer as PNG (via FFmpeg).
+pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write;
+    let mut cmd = ffmpeg();
+    cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-i", "pipe:0"]);
+    cmd.args(["-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1"]);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = cmd.spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    let data = rgba.to_vec();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&data);
+    });
+    let out = child.wait_with_output().ok()?;
+    let _ = writer.join();
+    (out.status.success() && out.stdout.starts_with(b"\x89PNG")).then_some(out.stdout)
 }
 
 pub fn ffprobe() -> Command {
     let bin = paths().map(|p| p.ffprobe.clone()).unwrap_or_else(|| PathBuf::from(exe_name("ffprobe")));
     let mut c = Command::new(bin);
     hide_window(&mut c);
-    c.stdin(Stdio::null()).stderr(Stdio::null());
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     c
 }
 

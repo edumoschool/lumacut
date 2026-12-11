@@ -22,14 +22,31 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
 **Visuals**
 - Transform: position, scale, rotation, opacity, crop, flip — editable on the canvas with handles
 - **Keyframes** on position / scale / rotation / opacity (eased interpolation)
-- 15 transitions: dissolve, dip to black/white, wipes, slides, pushes, zoom, iris
-- In/out animations: fade, zoom, slide, spin, pop, typewriter (text)
+- **44 transitions**: dissolves, wipes, slides, pushes, whips, glitch, heart/diamond/clock masks, and 3D / organic
+  ones: cube, page flip, flip, swap, cross zoom, zoom blur, dreamy zoom, ripple, film burn, crosswarp
+- **45 effects** in 9 categories (colour, blur, shadow & glow, glitch, retro, stylize, distort, light & weather,
+  camera motion): VHS, RGB split, thermal vision, tilt shift, drop/long shadow, glow, outline, shine, wave,
+  twirl, magnify, emboss, paper, scanlines, rain, lightning, starburst, … — on one clip or as an
+  **effect layer** over everything below
+- **LUTs**: 12 built-in looks (teal & orange, film, bleach bypass, day for night, …) plus any 3D `.cube` file, with strength
+- **25 animated elements**: name/location lower thirds, callout, subscribe button, chat messages, speed lines,
+  number counter, bar/column/pie/line charts, progress bar, hand-drawn circle/underline/strike/highlighter/cross/arrow,
+  and animated backgrounds (notebook, paper, starburst, waves, zigzags, liquid contours, grid) — all editable
+- In/out/loop animations: fade, zoom, slide, spin, pop, letter-by-letter, typewriter, pulse, float, wave, …
 - 12 filters with strength + 9 color adjustments (exposure, temperature, highlights, vignette, …)
 - Chroma key (green/blue screen) with spill suppression, 7 blend modes
-- Text with any installed font, outline, shadow, background box, alignment; 8 styled presets
+- Text with any installed font, outline, glow, gradient, shadow, background box; 24 styles (neon, lower third, comic, …)
 - Canvas formats: 16:9, 9:16 (TikTok/Reels), 1:1, 4:5, 4:3, 21:9, 4K
 
-**Audio**: per-clip volume (dB), fade in/out, FFT noise reduction, music tracks, level meter.
+**Audio**: per-clip volume (dB), fade in/out, FFT noise reduction, music tracks, level meter, and
+**22 built-in sound effects** (whoosh, riser, impact, boom, pop, ding, chime, glitch, record scratch, typing, …)
+with click-to-preview. They are synthesized by Lumacut, so they are free to use in any video.
+
+**AI assistants**: an MCP server (`lumacut-mcp.exe`) lets Claude Desktop, Claude Code and Antigravity
+build and export edits for you — see [AI assistants (MCP)](#ai-assistants-mcp).
+
+All effects, transitions, LUT looks, elements and sounds are original work written for Lumacut
+(inspired by common editor features; no third-party templates, footage or recordings are included).
 
 **Export**: MP4 (H.264/H.265), WebM (VP9), MOV, GIF, MP3, WAV · 480p–4K · 24–60 fps ·
 hardware encoders auto-detected (NVENC, Quick Sync, AMF, Media Foundation) · progress, ETA, cancel ·
@@ -76,8 +93,8 @@ $env:LUMACUT_SCRIPT = "wait:4; seek:14; select:1; tab:color; left:filters; shot:
 .\target\release\lumacut.exe demo.lcp
 ```
 
-Steps: `wait:<s>`, `seek:<s>`, `play`, `pause`, `select:<n>` (n-th clip), `tab:<video|text|color|audio|speed|animation|effects>`,
-`left:<media|text|transitions|filters|elements>`, `export` / `close` (export dialog), `shot:<file.png>`,
+Steps: `wait:<s>`, `seek:<s>`, `play`, `pause`, `select:<n>` (n-th clip), `tab:<video|text|color|audio|speed|animation|effects|element>`,
+`left:<media|text|transitions|effects|filters|elements|sounds>`, `export` / `close` (export dialog), `shot:<file.png>`,
 `render:<file.mp4>` (start an export) + `waitexport` (errors go to `<file>.error.txt`), `quit`.
 
 ## Installer and portable build
@@ -107,6 +124,26 @@ Silent install for IT deployment: `Lumacut-0.1.0-win64-setup.exe /VERYSILENT /AL
 Lumacut only runs it as a separate program, so the two are distributed side by side. The package
 ships FFmpeg's license and a `THIRD-PARTY-NOTICES.txt` with the exact FFmpeg version and where to
 get its source, as the GPL requires. Keep those files when redistributing.
+
+## AI assistants (MCP)
+
+`lumacut-mcp.exe` is a [Model Context Protocol](https://modelcontextprotocol.io) server (stdio) with 26 tools:
+create/open projects, import media, add text, effects, transitions, LUTs, elements and sound effects,
+keyframes, split/move/delete, undo, preview frames and contact sheets, and export. Every edit is
+saved to the `.lcp` file at once, and an open Lumacut window reloads it live.
+
+| Client | Setup |
+|---|---|
+| Claude Desktop | Double-click `dist\Lumacut-<ver>.mcpb`, or run `lumacut-mcp setup claude-desktop` |
+| Claude Code | `lumacut-mcp setup claude-code` (uses `claude mcp add --scope user`) |
+| Antigravity | `lumacut-mcp setup antigravity` (writes `~/.gemini/config/mcp_config.json`) |
+
+`setup` merges into the existing config (keeping a `.bak-lumacut` backup); add `--print` to only show
+the snippet, `--remove` to unregister. The installer offers the Claude Desktop and Antigravity
+registrations as unticked options and removes them on uninstall.
+
+Try: *"Make a 20-second vertical video from the clips in D:\Trip with a name lower third, a cube
+transition, a whoosh on each cut and a film LUT, then export it."*
 
 ## Keyboard shortcuts
 
@@ -139,5 +176,6 @@ get its source, as the GPL requires. Keep those files when redistributing.
 crates/lumacut-core    model, editing ops, keyframes, transitions, color, text, compositor
 crates/lumacut-media   FFmpeg: probe, streaming decode, audio mix, thumbnails, proxies, export
 crates/lumacut-app     egui/OpenGL UI, playback engine, audio output (cpal)
+crates/lumacut-mcp     MCP server for AI assistants, and `setup` for Claude Desktop / Code / Antigravity
 packaging/             package.ps1 (build + bundle FFmpeg + zip) and lumacut.iss (Inno Setup)
 ```

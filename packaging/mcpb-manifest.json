@@ -1,0 +1,59 @@
+{
+  "manifest_version": "0.3",
+  "name": "lumacut",
+  "display_name": "Lumacut Video Editor",
+  "version": "@VERSION@",
+  "description": "Edit videos with AI: build Lumacut projects, add text styles, effects and transitions, preview frames and export MP4.",
+  "long_description": "Lets Claude drive the Lumacut video editor on this PC. Claude can create a project, import your clips, images and music, add animated text (neon, typewriter, lower thirds and 21 more styles), 24 video effects, 31 transitions, colour grading and keyframes, look at rendered frames to check its work, and export the finished video. Every change is saved to the project file, so you can open it in Lumacut and keep editing by hand. Needs FFmpeg: an installed copy of Lumacut provides it, or point the FFmpeg folder setting at one.",
+  "author": { "name": "Lumacut authors" },
+  "license": "MIT",
+  "icon": "icon.png",
+  "keywords": ["video", "editor", "ffmpeg", "capcut", "effects", "transitions"],
+  "server": {
+    "type": "binary",
+    "entry_point": "server/lumacut-mcp.exe",
+    "mcp_config": {
+      "command": "${__dirname}/server/lumacut-mcp.exe",
+      "args": [],
+      "env": { "LUMACUT_FFMPEG_DIR": "${user_config.ffmpeg_dir}" }
+    }
+  },
+  "tools": [
+    { "name": "create_project", "description": "Create a new video project" },
+    { "name": "open_project", "description": "Open an existing .lcp project" },
+    { "name": "get_project", "description": "Describe the project timeline" },
+    { "name": "update_project", "description": "Change canvas size, aspect or frame rate" },
+    { "name": "import_media", "description": "Add video, image and audio files" },
+    { "name": "add_text", "description": "Add styled, animated text" },
+    { "name": "add_effect", "description": "Add a video effect or effect layer" },
+    { "name": "remove_effect", "description": "Remove effects from a clip" },
+    { "name": "apply_lut", "description": "Colour-grade a clip with a LUT look or .cube file" },
+    { "name": "add_element", "description": "Add lower thirds, charts, counters, callouts, markers, backgrounds" },
+    { "name": "update_element", "description": "Edit an element's texts, values and colours" },
+    { "name": "add_sound_effect", "description": "Add a built-in sound effect" },
+    { "name": "set_transition", "description": "Set the transition between clips" },
+    { "name": "adjust_color", "description": "Filters and colour grading" },
+    { "name": "update_clip", "description": "Change timing, position, text and animations" },
+    { "name": "add_keyframe", "description": "Animate position, scale, rotation or opacity" },
+    { "name": "split_clip", "description": "Cut a clip in two" },
+    { "name": "move_clip", "description": "Move a clip in time or between tracks" },
+    { "name": "delete_clip", "description": "Delete a clip" },
+    { "name": "undo", "description": "Undo the last change" },
+    { "name": "list_catalog", "description": "List effects, transitions, LUTs, elements, sounds, fonts" },
+    { "name": "render_frame", "description": "Render a frame to check the edit" },
+    { "name": "render_contact_sheet", "description": "Render a grid of frames across the video" },
+    { "name": "export_video", "description": "Export MP4, MOV, WebM, GIF, MP3 or WAV" },
+    { "name": "export_status", "description": "Check export progress" },
+    { "name": "open_in_editor", "description": "Open the project in the Lumacut window" }
+  ],
+  "user_config": {
+    "ffmpeg_dir": {
+      "type": "directory",
+      "title": "FFmpeg folder (optional)",
+      "description": "Folder containing ffmpeg.exe and ffprobe.exe. Leave empty to use an installed Lumacut (which bundles FFmpeg) or FFmpeg on PATH.",
+      "required": false,
+      "default": ""
+    }
+  },
+  "compatibility": { "platforms": ["win32"] }
+}

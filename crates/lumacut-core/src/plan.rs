@@ -1,13 +1,18 @@
 //! Resolve "what is visible at time t" into a flat list of layers.
 
 use crate::anim::{self, Mask, Mods};
+use crate::effects::{self, Effect, EffectKind};
 use crate::model::*;
+use crate::text::TextFx;
 
 #[derive(Clone, Debug)]
 pub enum LayerSource {
     Media { media_id: Id, src_time: f64, speed: f64 },
-    Text { content: TextContent, reveal: f32 },
+    Text { content: TextContent, fx: TextFx },
     Solid { color: [u8; 4] },
+    /// Effect layer: processes the canvas composited so far.
+    Adjustment,
+    Element { content: crate::elements::ElementContent, duration: f64 },
 }
 
 #[derive(Clone, Debug)]
@@ -30,6 +35,16 @@ pub struct VisualLayer {
     pub blend: BlendMode,
     pub tint: Option<([u8; 3], f32)>,
     pub mask: Option<Mask>,
+    /// Pixel effects (clip effects + transient transition/animation effects).
+    pub effects: Vec<Effect>,
+    /// Seconds since the clip started (drives animated effects).
+    pub local_t: f64,
+    /// Camera-motion offset for effect layers (dx, dy, scale, rotation).
+    pub motion: (f32, f32, f32, f32),
+    /// Geometric warp of the layer's own image (3D transitions, ripples).
+    pub warp: Option<anim::Warp>,
+    pub lut: Option<crate::lut::LutChoice>,
+    pub lut_strength: f32,
 }
 
 /// Timeline window in which a clip draws (includes transition pre-roll).
@@ -73,7 +88,24 @@ fn clip_mods(clip: &Clip, t: f64) -> Mods {
             m = m.combine(anim::transition_in_mods(tr.kind, p));
         }
     }
+    if let Some(l) = clip.anim_loop {
+        m = m.combine(anim::loop_mods(&l, (t - clip.start).max(0.0)));
+    }
     m
+}
+
+/// Transient effects requested by transitions / animations.
+fn transient_effects(m: &Mods) -> impl Iterator<Item = Effect> {
+    [
+        (EffectKind::Glitch, m.glitch),
+        (EffectKind::Pixelate, m.pixelate),
+        (EffectKind::MotionBlur, m.motion_blur),
+        (EffectKind::Blur, m.blur),
+        (EffectKind::ZoomBlur, m.zoom_blur),
+    ]
+    .into_iter()
+    .filter(|(_, v)| *v > 0.01)
+    .map(|(kind, v)| Effect { kind, intensity: v.min(1.0), speed: 1.0, enabled: true })
 }
 
 pub fn visual_layers(project: &Project, t: f64) -> Vec<VisualLayer> {
@@ -110,14 +142,40 @@ pub fn visual_layers(project: &Project, t: f64) -> Vec<VisualLayer> {
                     };
                     LayerSource::Media { media_id: *media_id, src_time: src, speed: clip.speed }
                 }
-                ClipContent::Text(tc) => LayerSource::Text { content: tc.clone(), reveal: mods.text_reveal },
+                ClipContent::Text(tc) => LayerSource::Text {
+                    content: tc.clone(),
+                    fx: TextFx { reveal: mods.text_reveal, chars: mods.chars, wave: mods.wave },
+                },
                 ClipContent::Solid { color } => LayerSource::Solid { color: *color },
+                ClipContent::Adjustment => LayerSource::Adjustment,
+                ClipContent::Element(e) => LayerSource::Element { content: e.clone(), duration: clip.duration },
             };
-            let (x, y, scale, rotation, opacity) = base_transform(clip, t);
+            if !clip.is_text() {
+                // Letter animations fall back to a fade on non-text clips.
+                if let Some((_, q)) = mods.chars {
+                    mods.opacity *= q;
+                }
+            }
+            let (mut x, mut y, mut scale, mut rotation, opacity) = base_transform(clip, t);
             let opacity = (opacity * mods.opacity).clamp(0.0, 1.0);
             if opacity <= 0.001 {
                 continue;
             }
+            let local_t = t - clip.start;
+            // Camera-motion effects move the layer (or, for effect layers, the canvas).
+            let mut motion = (0.0f32, 0.0f32, 1.0f32, 0.0f32);
+            for e in clip.effects.iter().filter(|e| e.kind.is_motion()) {
+                let (dx, dy, s, r) = effects::motion(e, local_t);
+                motion = (motion.0 + dx, motion.1 + dy, motion.2 * s, motion.3 + r);
+            }
+            if !clip.is_adjustment() {
+                x += motion.0;
+                y += motion.1;
+                scale *= motion.2;
+                rotation += motion.3;
+            }
+            let mut fx: Vec<Effect> = clip.effects.iter().filter(|e| e.enabled && !e.kind.is_motion()).copied().collect();
+            fx.extend(transient_effects(&mods));
             out.push(VisualLayer {
                 clip_id: clip.id,
                 source,
@@ -136,6 +194,12 @@ pub fn visual_layers(project: &Project, t: f64) -> Vec<VisualLayer> {
                 blend: clip.blend,
                 tint: mods.tint,
                 mask: mods.mask,
+                effects: fx,
+                local_t,
+                motion,
+                warp: mods.warp,
+                lut: clip.lut.clone(),
+                lut_strength: clip.lut_strength,
             });
         }
     }

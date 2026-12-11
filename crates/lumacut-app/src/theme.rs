@@ -19,6 +19,8 @@ pub const CLIP_AUDIO: Color32 = Color32::from_rgb(0x1f, 0x5a, 0x3c);
 pub const CLIP_TEXT: Color32 = Color32::from_rgb(0x7a, 0x4a, 0x1c);
 pub const CLIP_SOLID: Color32 = Color32::from_rgb(0x4a, 0x3a, 0x6b);
 pub const CLIP_IMAGE: Color32 = Color32::from_rgb(0x2a, 0x45, 0x70);
+pub const CLIP_EFFECT: Color32 = Color32::from_rgb(0x6b, 0x2a, 0x6e);
+pub const CLIP_ELEMENT: Color32 = Color32::from_rgb(0x2a, 0x63, 0x5a);
 
 pub fn apply(ctx: &egui::Context) {
     // Fonts: prefer Segoe UI (crisp ClearType-like metrics on Windows).

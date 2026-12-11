@@ -85,6 +85,8 @@ fn clip_color(p: &Project, c: &Clip) -> Color32 {
     match &c.content {
         ClipContent::Text(_) => theme::CLIP_TEXT,
         ClipContent::Solid { .. } => theme::CLIP_SOLID,
+        ClipContent::Adjustment => theme::CLIP_EFFECT,
+        ClipContent::Element(_) => theme::CLIP_ELEMENT,
         ClipContent::Media { media_id, .. } => match p.media(*media_id).map(|m| m.kind) {
             Some(MediaKind::Audio) => theme::CLIP_AUDIO,
             Some(MediaKind::Image) => theme::CLIP_IMAGE,
@@ -509,6 +511,18 @@ fn interact(app: &mut LumacutApp, ui: &mut Ui, rows: &[Row], g: &Geo) {
                     Hit::Clip(cid, _) => app.apply_filter(cid, *f),
                     _ => app.toast("Drop filters onto a clip"),
                 },
+                DragItem::Effect(k) => match hit {
+                    Hit::Clip(cid, _) if app.project.clip(cid).map(|c| app.clip_is_visual(c)).unwrap_or(false) => {
+                        app.add_effect_to_clip(cid, *k)
+                    }
+                    _ => app.add_effect_layer(*k, Some(t)),
+                },
+                DragItem::Element(k) => app.add_element(*k, Some(t)),
+                DragItem::Sound(k) => app.add_sound(*k, Some(t)),
+                DragItem::Lut(l) => match hit {
+                    Hit::Clip(cid, _) => app.apply_lut(cid, Some(LutChoice::Builtin(*l))),
+                    _ => app.toast("Drop LUTs onto a clip"),
+                },
             }
         }
     }
@@ -651,7 +665,7 @@ fn paint(app: &mut LumacutApp, ui: &mut Ui, rows: &[Row], g: &Geo) {
     let dnd = egui::DragAndDrop::payload::<DragItem>(ui.ctx());
     let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| g.content.contains(*p));
     let dnd_target_clip = match (&dnd, hover) {
-        (Some(item), Some(hp)) if matches!(**item, DragItem::Transition(_) | DragItem::Filter(_)) => match hit_test(&app.project, rows, g, hp) {
+        (Some(item), Some(hp)) if matches!(**item, DragItem::Transition(_) | DragItem::Filter(_) | DragItem::Effect(_) | DragItem::Lut(_)) => match hit_test(&app.project, rows, g, hp) {
             Hit::Clip(id, _) => Some(id),
             _ => None,
         },

@@ -81,6 +81,8 @@ enum Cmd {
     Play(f64),
     Stop,
     Volume(f32),
+    /// Audition a stereo 48 kHz buffer while stopped (library previews).
+    Preview(Arc<Vec<f32>>),
 }
 
 pub struct AudioEngine {
@@ -197,6 +199,9 @@ impl AudioEngine {
     pub fn stop(&self) {
         let _ = self.tx.send(Cmd::Stop);
     }
+    pub fn preview(&self, stereo_48k: Arc<Vec<f32>>) {
+        let _ = self.tx.send(Cmd::Preview(stereo_48k));
+    }
     pub fn set_volume(&self, v: f32) {
         let _ = self.tx.send(Cmd::Volume(v));
     }
@@ -235,6 +240,25 @@ fn fill_thread(rx: Receiver<Cmd>, ring: Ring, clock: Arc<Clock>, sr: u32, audio_
                 peak[1].store(0f32.to_bits(), Ordering::Relaxed);
             }
             Ok(Cmd::Volume(v)) => mixer.master_gain = v,
+            Ok(Cmd::Preview(s)) => {
+                if !playing && audio_ok {
+                    // Linear resample 48 kHz -> device rate.
+                    let ratio = 48_000.0 / sr as f64;
+                    let frames = s.len() / 2;
+                    let out_frames = (frames as f64 / ratio) as usize;
+                    let mut r = ring.lock();
+                    r.clear();
+                    for i in 0..out_frames {
+                        let x = i as f64 * ratio;
+                        let (k, f) = (x as usize, (x.fract()) as f32);
+                        for c in 0..2 {
+                            let a = s.get(k * 2 + c).copied().unwrap_or(0.0);
+                            let b = s.get((k + 1) * 2 + c).copied().unwrap_or(a);
+                            r.push_back((a + (b - a) * f) * mixer.master_gain);
+                        }
+                    }
+                }
+            }
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
             Err(_) => return,
         }

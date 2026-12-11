@@ -4,13 +4,23 @@
 pub mod anim;
 pub mod color;
 pub mod edit;
+pub mod effects;
+pub mod elements;
+pub mod fx_extra;
+pub mod lut;
 pub mod history;
 pub mod model;
 pub mod plan;
+pub mod presets;
 pub mod render;
+pub mod sfx;
 pub mod text;
 
 pub use model::*;
+pub use effects::{Effect, EffectCategory, EffectKind};
+pub use elements::{ElementCategory, ElementContent, ElementKind};
+pub use lut::{LutChoice, LutLook};
+pub use sfx::SfxKind;
 pub use render::{Compositor, FrameSource, LayerQuad, RgbaImage};
 
 /// Format seconds as `HH:MM:SS:FF` timecode.

@@ -22,11 +22,11 @@ fn main() -> anyhow::Result<()> {
     let a = edit::append_media(&mut p, v1).unwrap();
     let b = edit::append_media(&mut p, v2).unwrap();
     let c = edit::append_media(&mut p, img).unwrap();
-    p.clip_mut(b).unwrap().transition_in = Some(Transition { kind: TransitionKind::Dissolve, duration: 1.0 });
+    p.clip_mut(b).unwrap().transition_in = Some(Transition { kind: TransitionKind::Glitch, duration: 0.8 });
     p.clip_mut(b).unwrap().filter = FilterPreset::Cinematic;
     {
         let ci = p.clip_mut(c).unwrap();
-        ci.transition_in = Some(Transition { kind: TransitionKind::WipeRight, duration: 0.8 });
+        ci.transition_in = Some(Transition { kind: TransitionKind::Heart, duration: 1.0 });
         // Ken Burns: slow zoom + drift via keyframes.
         anim::set_key(&mut ci.transform.scale, 0.0, 1.0);
         anim::set_key(&mut ci.transform.scale, 5.0, 1.35);
@@ -58,6 +58,19 @@ fn main() -> anyhow::Result<()> {
     );
     p.clip_mut(s).unwrap().transform.y.value = 0.38;
     p.clip_mut(s).unwrap().anim_in = Some(Animation { kind: AnimKind::Typewriter, duration: 1.5 });
+
+    // Creative text styles and an effect layer (VHS) over the second clip.
+    let neon = presets::text_style("neon").unwrap();
+    let nid = edit::add_text(&mut p, TextContent { text: "GLITCH MODE".into(), ..neon.content.clone() }, 6.5, 3.0);
+    neon.apply_to(p.clip_mut(nid).unwrap());
+    let wavy = presets::text_style("wavy").unwrap();
+    let wid = edit::add_text(&mut p, wavy.content.clone(), 19.5, 4.0);
+    wavy.apply_to(p.clip_mut(wid).unwrap());
+    p.clip_mut(wid).unwrap().transform.y.value = -0.25;
+    let mut vhs = Effect::new(EffectKind::Vhs);
+    vhs.intensity = 0.7;
+    edit::add_effect_layer(&mut p, vec![vhs], 9.0, 3.5);
+    p.clip_mut(c).unwrap().effects.push(Effect::new(EffectKind::LightLeak));
 
     let audio_track = edit::first_track_of(&p, TrackKind::Audio);
     let m = edit::add_media(&mut p, music, 0.0, audio_track).unwrap();

@@ -5,6 +5,7 @@ pub mod export;
 pub mod inspector;
 pub mod library;
 pub mod preview;
+pub mod previews;
 pub mod timeline;
 pub mod widgets;
 

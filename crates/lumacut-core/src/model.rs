@@ -163,6 +163,17 @@ pub struct Clip {
     pub anim_in: Option<Animation>,
     #[serde(default)]
     pub anim_out: Option<Animation>,
+    /// Repeating animation for the whole clip (pulse, float, wave, …).
+    #[serde(default)]
+    pub anim_loop: Option<LoopAnim>,
+    /// Creative effects (glitch, VHS, blur, …), applied in order.
+    #[serde(default)]
+    pub effects: Vec<crate::effects::Effect>,
+    /// Colour look-up table (built-in look or a .cube file).
+    #[serde(default)]
+    pub lut: Option<crate::lut::LutChoice>,
+    #[serde(default = "one")]
+    pub lut_strength: f32,
 }
 
 fn one() -> f32 {
@@ -195,6 +206,10 @@ impl Clip {
             transition_in: None,
             anim_in: None,
             anim_out: None,
+            anim_loop: None,
+            effects: Vec::new(),
+            lut: None,
+            lut_strength: 1.0,
         }
     }
 
@@ -238,6 +253,11 @@ impl Clip {
         matches!(self.content, ClipContent::Text(_))
     }
 
+    /// An effect layer: applies its effects/colour to everything below it.
+    pub fn is_adjustment(&self) -> bool {
+        matches!(self.content, ClipContent::Adjustment)
+    }
+
     pub fn contains(&self, t: f64) -> bool {
         t >= self.start && t < self.end()
     }
@@ -248,6 +268,11 @@ pub enum ClipContent {
     Media { media_id: Id, in_point: f64 },
     Text(TextContent),
     Solid { color: [u8; 4] },
+    /// Effect layer (CapCut "effect track"): no picture of its own; its
+    /// effects, filter and colour apply to the layers below it.
+    Adjustment,
+    /// Procedural animated element (chart, lower third, background...).
+    Element(crate::elements::ElementContent),
 }
 
 // ---------------------------------------------------------------------------
@@ -513,25 +538,85 @@ pub enum TransitionKind {
     PushRight,
     ZoomIn,
     Iris,
+    // ---- creative ----
+    ZoomOut,
+    SpinIn,
+    WhipLeft,
+    WhipRight,
+    Flash,
+    Glitch,
+    BlurDissolve,
+    Pixelate,
+    ClockWipe,
+    BarnDoorH,
+    BarnDoorV,
+    DiagonalWipe,
+    Blinds,
+    Checker,
+    DiamondIris,
+    Heart,
+    // ---- cinematic / 3D ----
+    BlurSlide,
+    PageFlip,
+    Crosswarp,
+    CrossZoom,
+    Cube,
+    DreamyZoom,
+    FilmBurn,
+    Flip,
+    LinearBlur,
+    Ripple,
+    Swap,
+    ZoomBlur,
+    ZoomInOut,
 }
 
 impl TransitionKind {
-    pub const ALL: [TransitionKind; 15] = [
+    pub const ALL: [TransitionKind; 44] = [
         TransitionKind::Dissolve,
+        TransitionKind::BlurDissolve,
+        TransitionKind::LinearBlur,
+        TransitionKind::ZoomBlur,
+        TransitionKind::CrossZoom,
+        TransitionKind::DreamyZoom,
+        TransitionKind::ZoomInOut,
+        TransitionKind::FilmBurn,
+        TransitionKind::Ripple,
+        TransitionKind::Crosswarp,
+        TransitionKind::Cube,
+        TransitionKind::Flip,
+        TransitionKind::PageFlip,
+        TransitionKind::Swap,
+        TransitionKind::BlurSlide,
         TransitionKind::DipBlack,
         TransitionKind::DipWhite,
+        TransitionKind::Flash,
+        TransitionKind::Glitch,
+        TransitionKind::Pixelate,
+        TransitionKind::WhipLeft,
+        TransitionKind::WhipRight,
+        TransitionKind::ZoomIn,
+        TransitionKind::ZoomOut,
+        TransitionKind::SpinIn,
         TransitionKind::WipeLeft,
         TransitionKind::WipeRight,
         TransitionKind::WipeUp,
         TransitionKind::WipeDown,
+        TransitionKind::DiagonalWipe,
+        TransitionKind::ClockWipe,
+        TransitionKind::BarnDoorH,
+        TransitionKind::BarnDoorV,
+        TransitionKind::Blinds,
+        TransitionKind::Checker,
+        TransitionKind::Iris,
+        TransitionKind::DiamondIris,
+        TransitionKind::Heart,
         TransitionKind::SlideLeft,
         TransitionKind::SlideRight,
         TransitionKind::SlideUp,
         TransitionKind::SlideDown,
         TransitionKind::PushLeft,
         TransitionKind::PushRight,
-        TransitionKind::ZoomIn,
-        TransitionKind::Iris,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -550,6 +635,80 @@ impl TransitionKind {
             TransitionKind::PushRight => "Push Right",
             TransitionKind::ZoomIn => "Zoom In",
             TransitionKind::Iris => "Iris",
+            TransitionKind::ZoomOut => "Zoom Out",
+            TransitionKind::SpinIn => "Spin",
+            TransitionKind::WhipLeft => "Whip Left",
+            TransitionKind::WhipRight => "Whip Right",
+            TransitionKind::Flash => "Flash",
+            TransitionKind::Glitch => "Glitch",
+            TransitionKind::BlurDissolve => "Blur",
+            TransitionKind::Pixelate => "Pixelate",
+            TransitionKind::ClockWipe => "Clock Wipe",
+            TransitionKind::BarnDoorH => "Barn Door",
+            TransitionKind::BarnDoorV => "Barn Door V",
+            TransitionKind::DiagonalWipe => "Diagonal",
+            TransitionKind::Blinds => "Blinds",
+            TransitionKind::Checker => "Mosaic",
+            TransitionKind::DiamondIris => "Diamond",
+            TransitionKind::Heart => "Heart",
+            TransitionKind::BlurSlide => "Blur Slide",
+            TransitionKind::PageFlip => "Page Flip",
+            TransitionKind::Crosswarp => "Crosswarp",
+            TransitionKind::CrossZoom => "Cross Zoom",
+            TransitionKind::Cube => "Cube",
+            TransitionKind::DreamyZoom => "Dreamy Zoom",
+            TransitionKind::FilmBurn => "Film Burn",
+            TransitionKind::Flip => "Flip",
+            TransitionKind::LinearBlur => "Linear Blur",
+            TransitionKind::Ripple => "Ripple",
+            TransitionKind::Swap => "Swap",
+            TransitionKind::ZoomBlur => "Zoom Blur",
+            TransitionKind::ZoomInOut => "Zoom In-Out",
+        }
+    }
+    /// One-line description (UI tooltips, MCP catalog).
+    pub fn description(self) -> &'static str {
+        match self {
+            TransitionKind::Dissolve => "Cross-fade from the previous clip",
+            TransitionKind::DipBlack => "Fade through black",
+            TransitionKind::DipWhite => "Fade through white",
+            TransitionKind::WipeLeft | TransitionKind::WipeRight | TransitionKind::WipeUp | TransitionKind::WipeDown => {
+                "Hard-edged wipe in one direction"
+            }
+            TransitionKind::SlideLeft | TransitionKind::SlideRight | TransitionKind::SlideUp | TransitionKind::SlideDown => {
+                "New clip slides in over the old one"
+            }
+            TransitionKind::PushLeft | TransitionKind::PushRight => "New clip pushes the old one off screen",
+            TransitionKind::ZoomIn => "New clip zooms in from small",
+            TransitionKind::Iris => "Circle opens from the centre",
+            TransitionKind::ZoomOut => "New clip shrinks in from oversized",
+            TransitionKind::SpinIn => "New clip spins and grows in",
+            TransitionKind::WhipLeft | TransitionKind::WhipRight => "Fast whip-pan with motion blur",
+            TransitionKind::Flash => "Bright camera-flash cut",
+            TransitionKind::Glitch => "Digital glitch with RGB split and flicker",
+            TransitionKind::BlurDissolve => "Defocus the old clip, refocus on the new one",
+            TransitionKind::Pixelate => "Pixelate out and back in",
+            TransitionKind::ClockWipe => "Radial sweep like a clock hand",
+            TransitionKind::BarnDoorH => "Opens from the centre to the sides",
+            TransitionKind::BarnDoorV => "Opens from the centre to top and bottom",
+            TransitionKind::DiagonalWipe => "Soft diagonal wipe",
+            TransitionKind::Blinds => "Venetian blinds",
+            TransitionKind::Checker => "Random tiles reveal the new clip",
+            TransitionKind::DiamondIris => "Diamond shape opens from the centre",
+            TransitionKind::Heart => "Heart shape opens from the centre",
+            TransitionKind::BlurSlide => "Slide across with a motion-blurred smear",
+            TransitionKind::PageFlip => "New clip turns in like a book page",
+            TransitionKind::Crosswarp => "Stretch-warp from one clip into the next",
+            TransitionKind::CrossZoom => "Zoom into the old clip and out of the new one, with radial blur",
+            TransitionKind::Cube => "3D cube rotation between the clips",
+            TransitionKind::DreamyZoom => "Soft rotating zoom with a dreamy glow",
+            TransitionKind::FilmBurn => "Film burns away with glowing edges to reveal the new clip",
+            TransitionKind::Flip => "3D card flip",
+            TransitionKind::LinearBlur => "Cross-fade through a horizontal blur",
+            TransitionKind::Ripple => "Water ripple dissolve",
+            TransitionKind::Swap => "Clips swap places, one passing in front of the other",
+            TransitionKind::ZoomBlur => "Radial zoom-blur dissolve",
+            TransitionKind::ZoomInOut => "Old clip zooms away, new clip zooms in",
         }
     }
 }
@@ -573,10 +732,21 @@ pub enum AnimKind {
     Pop,
     /// Text only: reveal characters progressively.
     Typewriter,
+    Bounce,
+    Drop,
+    BlurIn,
+    GlitchIn,
+    Wipe,
+    /// Text only: letters rise into place one after another.
+    LettersRise,
+    /// Text only: letters fade in one after another.
+    LettersFade,
+    /// Text only: letters pop in one after another.
+    LettersPop,
 }
 
 impl AnimKind {
-    pub const ALL: [AnimKind; 10] = [
+    pub const ALL: [AnimKind; 18] = [
         AnimKind::Fade,
         AnimKind::ZoomIn,
         AnimKind::ZoomOut,
@@ -586,7 +756,15 @@ impl AnimKind {
         AnimKind::SlideDown,
         AnimKind::Spin,
         AnimKind::Pop,
+        AnimKind::Bounce,
+        AnimKind::Drop,
+        AnimKind::BlurIn,
+        AnimKind::GlitchIn,
+        AnimKind::Wipe,
         AnimKind::Typewriter,
+        AnimKind::LettersRise,
+        AnimKind::LettersFade,
+        AnimKind::LettersPop,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -600,8 +778,70 @@ impl AnimKind {
             AnimKind::Spin => "Spin",
             AnimKind::Pop => "Pop",
             AnimKind::Typewriter => "Typewriter",
+            AnimKind::Bounce => "Bounce",
+            AnimKind::Drop => "Drop",
+            AnimKind::BlurIn => "Blur",
+            AnimKind::GlitchIn => "Glitch",
+            AnimKind::Wipe => "Wipe",
+            AnimKind::LettersRise => "Letters Rise",
+            AnimKind::LettersFade => "Letters Fade",
+            AnimKind::LettersPop => "Letters Pop",
         }
     }
+    /// Animations that only make sense on text clips.
+    pub fn text_only(self) -> bool {
+        matches!(self, AnimKind::Typewriter | AnimKind::LettersRise | AnimKind::LettersFade | AnimKind::LettersPop)
+    }
+}
+
+/// Repeating ("combo"/"loop") animations.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum LoopKind {
+    Pulse,
+    Heartbeat,
+    Float,
+    Wiggle,
+    Shake,
+    Blink,
+    Spin,
+    /// Text: letters ride a wave. Other clips: gentle float.
+    Wave,
+}
+
+impl LoopKind {
+    pub const ALL: [LoopKind; 8] = [
+        LoopKind::Pulse,
+        LoopKind::Heartbeat,
+        LoopKind::Float,
+        LoopKind::Wiggle,
+        LoopKind::Shake,
+        LoopKind::Blink,
+        LoopKind::Spin,
+        LoopKind::Wave,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            LoopKind::Pulse => "Pulse",
+            LoopKind::Heartbeat => "Heartbeat",
+            LoopKind::Float => "Float",
+            LoopKind::Wiggle => "Wiggle",
+            LoopKind::Shake => "Shake",
+            LoopKind::Blink => "Blink",
+            LoopKind::Spin => "Spin",
+            LoopKind::Wave => "Wave",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LoopAnim {
+    pub kind: LoopKind,
+    /// Cycles-per-second multiplier (1 = default tempo).
+    #[serde(default = "one")]
+    pub speed: f32,
+    /// Strength multiplier (1 = default).
+    #[serde(default = "one")]
+    pub amount: f32,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -637,6 +877,21 @@ pub struct TextContent {
     pub shadow: bool,
     pub shadow_color: [u8; 4],
     pub background: Option<[u8; 4]>,
+    /// Extra spacing between letters, in em (0 = normal).
+    #[serde(default)]
+    pub letter_spacing: f32,
+    /// Vertical gradient: fill goes from `color` (top) to this (bottom).
+    #[serde(default)]
+    pub gradient: Option<[u8; 4]>,
+    /// Glow radius on a 1080p canvas (0 = off).
+    #[serde(default)]
+    pub glow: f32,
+    #[serde(default = "default_glow_color")]
+    pub glow_color: [u8; 4],
+}
+
+fn default_glow_color() -> [u8; 4] {
+    [0, 220, 255, 255]
 }
 
 impl Default for TextContent {
@@ -653,6 +908,10 @@ impl Default for TextContent {
             shadow: true,
             shadow_color: [0, 0, 0, 160],
             background: None,
+            letter_spacing: 0.0,
+            gradient: None,
+            glow: 0.0,
+            glow_color: default_glow_color(),
         }
     }
 }

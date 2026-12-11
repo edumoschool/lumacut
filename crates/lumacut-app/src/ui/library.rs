@@ -7,134 +7,16 @@ use egui::{Color32, RichText, Sense, Stroke, Ui};
 use lumacut_core::color::ColorPipeline;
 use lumacut_core::*;
 
-#[derive(Clone)]
-pub struct TextPreset {
-    pub name: &'static str,
-    pub content: TextContent,
-    pub x: f32,
-    pub y: f32,
-    pub anim_in: Option<Animation>,
-    pub anim_out: Option<Animation>,
-}
-
-pub fn text_presets() -> Vec<TextPreset> {
-    let base = TextContent::default();
-    let fade = |d| Some(Animation { kind: AnimKind::Fade, duration: d });
-    vec![
-        TextPreset { name: "Default", content: base.clone(), x: 0.0, y: 0.0, anim_in: None, anim_out: None },
-        TextPreset {
-            name: "Big title",
-            content: TextContent {
-                text: "BIG TITLE".into(),
-                font: "Impact".into(),
-                size: 170.0,
-                outline_width: 6.0,
-                shadow: true,
-                ..base.clone()
-            },
-            x: 0.0,
-            y: -0.05,
-            anim_in: Some(Animation { kind: AnimKind::ZoomIn, duration: 0.5 }),
-            anim_out: fade(0.4),
-        },
-        TextPreset {
-            name: "Subtitle",
-            content: TextContent {
-                text: "Subtitle text".into(),
-                font: "Segoe UI Bold".into(),
-                size: 58.0,
-                shadow: false,
-                background: Some([0, 0, 0, 170]),
-                ..base.clone()
-            },
-            x: 0.0,
-            y: 0.38,
-            anim_in: None,
-            anim_out: None,
-        },
-        TextPreset {
-            name: "Neon",
-            content: TextContent {
-                text: "NEON".into(),
-                font: "Arial Black".into(),
-                size: 140.0,
-                color: [120, 250, 255, 255],
-                outline_width: 5.0,
-                outline_color: [255, 40, 200, 255],
-                shadow: false,
-                ..base.clone()
-            },
-            x: 0.0,
-            y: 0.0,
-            anim_in: fade(0.5),
-            anim_out: fade(0.5),
-        },
-        TextPreset {
-            name: "Lower third",
-            content: TextContent {
-                text: "Your Name\nTitle / Role".into(),
-                font: "Segoe UI Bold".into(),
-                size: 54.0,
-                align: TextAlign::Left,
-                shadow: false,
-                background: Some([31, 209, 216, 230]),
-                color: [10, 10, 14, 255],
-                ..base.clone()
-            },
-            x: -0.28,
-            y: 0.3,
-            anim_in: Some(Animation { kind: AnimKind::SlideRight, duration: 0.45 }),
-            anim_out: Some(Animation { kind: AnimKind::SlideLeft, duration: 0.35 }),
-        },
-        TextPreset {
-            name: "Typewriter",
-            content: TextContent { text: "Typing effect…".into(), font: "Consolas".into(), size: 76.0, ..base.clone() },
-            x: 0.0,
-            y: 0.0,
-            anim_in: Some(Animation { kind: AnimKind::Typewriter, duration: 1.5 }),
-            anim_out: fade(0.3),
-        },
-        TextPreset {
-            name: "Pop",
-            content: TextContent {
-                text: "WOW!".into(),
-                font: "Arial Black".into(),
-                size: 150.0,
-                color: [255, 214, 10, 255],
-                outline_width: 7.0,
-                ..base.clone()
-            },
-            x: 0.0,
-            y: 0.0,
-            anim_in: Some(Animation { kind: AnimKind::Pop, duration: 0.45 }),
-            anim_out: Some(Animation { kind: AnimKind::ZoomOut, duration: 0.3 }),
-        },
-        TextPreset {
-            name: "Elegant",
-            content: TextContent {
-                text: "Elegant Title".into(),
-                font: "Georgia".into(),
-                size: 100.0,
-                shadow: true,
-                shadow_color: [0, 0, 0, 120],
-                ..base
-            },
-            x: 0.0,
-            y: 0.0,
-            anim_in: fade(0.8),
-            anim_out: fade(0.8),
-        },
-    ]
-}
-
 pub fn library(app: &mut LumacutApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         for (tab, label) in [
             (LeftTab::Media, "Media"),
             (LeftTab::Text, "Text"),
             (LeftTab::Transitions, "Transitions"),
+            (LeftTab::Effects, "Effects"),
             (LeftTab::Filters, "Filters"),
             (LeftTab::Elements, "Elements"),
+            (LeftTab::Sounds, "Sounds"),
         ] {
             let sel = app.left_tab == tab;
             let txt = RichText::new(label).color(if sel { theme::ACCENT } else { theme::TEXT_DIM });
@@ -148,8 +30,10 @@ pub fn library(app: &mut LumacutApp, ui: &mut Ui) {
         LeftTab::Media => media_tab(app, ui),
         LeftTab::Text => text_tab(app, ui),
         LeftTab::Transitions => transitions_tab(app, ui),
+        LeftTab::Effects => effects_tab(app, ui),
         LeftTab::Filters => filters_tab(app, ui),
         LeftTab::Elements => elements_tab(app, ui),
+        LeftTab::Sounds => sounds_tab(app, ui),
     });
 }
 
@@ -299,21 +183,20 @@ fn text_tab(app: &mut LumacutApp, ui: &mut Ui) {
     ui.label(RichText::new("Click to add at the playhead, or drag onto the timeline").small().color(theme::TEXT_DIM));
     ui.add_space(4.0);
     let w = ((ui.available_width() - 8.0) / 2.0).max(100.0);
+    let ctx = ui.ctx().clone();
+    let styles = lumacut_core::presets::text_styles();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-        for (i, pr) in text_presets().iter().enumerate() {
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 64.0), Sense::click_and_drag());
-            let p = ui.painter();
-            p.rect_filled(rect, 6, if resp.hovered() { theme::PANEL_2.gamma_multiply(1.4) } else { theme::PANEL_2 });
-            let c = pr.content.color;
-            let font = egui::FontId::proportional(if pr.content.size > 120.0 { 20.0 } else { 15.0 });
-            let sample: String = pr.content.text.lines().next().unwrap_or("").chars().take(14).collect();
-            if let Some(bg) = pr.content.background {
-                let r = egui::Rect::from_center_size(rect.center() - egui::vec2(0.0, 8.0), egui::vec2(w - 20.0, 24.0));
-                p.rect_filled(r, 3, Color32::from_rgba_unmultiplied(bg[0], bg[1], bg[2], bg[3]));
+        for (i, st) in styles.iter().enumerate() {
+            let tex = app.previews.text_style(&ctx, st).clone();
+            let mut tip = String::new();
+            if let Some(a) = st.anim_in {
+                tip.push_str(&format!("In: {}  ", a.kind.label()));
             }
-            p.text(rect.center() - egui::vec2(0.0, 8.0), egui::Align2::CENTER_CENTER, sample, font, Color32::from_rgb(c[0], c[1], c[2]));
-            p.text(rect.center_bottom() - egui::vec2(0.0, 10.0), egui::Align2::CENTER_CENTER, pr.name, egui::FontId::proportional(11.0), theme::TEXT_DIM);
+            if let Some(l) = st.anim_loop {
+                tip.push_str(&format!("Loop: {}", l.kind.label()));
+            }
+            let resp = widgets::image_tile(ui, st.name, false, egui::vec2(w, 66.0), &tex, tip.trim());
             resp.dnd_set_drag_payload(DragItem::Text(i));
             if resp.clicked() {
                 app.add_text_preset(i, None);
@@ -324,15 +207,26 @@ fn text_tab(app: &mut LumacutApp, ui: &mut Ui) {
 
 fn transitions_tab(app: &mut LumacutApp, ui: &mut Ui) {
     ui.label(
-        RichText::new("Drag onto a clip (applies at its start), or select a clip and click").small().color(theme::TEXT_DIM),
+        RichText::new("Drag onto a clip (applies at its start), or select a clip and click. Hover to preview.")
+            .small()
+            .color(theme::TEXT_DIM),
     );
     ui.add_space(4.0);
     let current = app.selected.and_then(|id| app.project.clip(id)).and_then(|c| c.transition_in).map(|t| t.kind);
     let w = ((ui.available_width() - 16.0) / 3.0).max(80.0);
+    let ctx = ui.ctx().clone();
+    let hover = ui.input(|i| i.pointer.hover_pos());
+    let mut animating = false;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
         for k in TransitionKind::ALL {
-            let r = widgets::tile(ui, k.label(), current == Some(k), egui::vec2(w, 62.0), transition_swatch(k));
+            // Peek at where this tile will land to know if it is hovered.
+            let next = ui.cursor().min;
+            let hovered = hover.map(|h| egui::Rect::from_min_size(next, egui::vec2(w, 70.0)).contains(h)).unwrap_or(false)
+                && ui.ui_contains_pointer();
+            animating |= hovered;
+            let tex = app.previews.transition(&ctx, k, hovered).clone();
+            let r = widgets::image_tile(ui, k.label(), current == Some(k), egui::vec2(w, 70.0), &tex, k.description());
             r.dnd_set_drag_payload(DragItem::Transition(k));
             if r.clicked() {
                 match app.selected {
@@ -342,27 +236,83 @@ fn transitions_tab(app: &mut LumacutApp, ui: &mut Ui) {
             }
         }
     });
+    if animating {
+        ctx.request_repaint();
+    }
 }
 
-fn transition_swatch(k: TransitionKind) -> Color32 {
-    use TransitionKind::*;
-    match k {
-        Dissolve => Color32::from_rgb(70, 90, 140),
-        DipBlack => Color32::from_rgb(20, 20, 24),
-        DipWhite => Color32::from_rgb(220, 220, 225),
-        WipeLeft | WipeRight | WipeUp | WipeDown => Color32::from_rgb(40, 120, 130),
-        SlideLeft | SlideRight | SlideUp | SlideDown => Color32::from_rgb(110, 70, 140),
-        PushLeft | PushRight => Color32::from_rgb(140, 90, 50),
-        ZoomIn => Color32::from_rgb(60, 130, 80),
-        Iris => Color32::from_rgb(150, 60, 90),
+fn effects_tab(app: &mut LumacutApp, ui: &mut Ui) {
+    let target = app.selected.and_then(|id| app.project.clip(id)).filter(|c| app.clip_is_visual(c) && !c.is_adjustment());
+    let hint = match target {
+        Some(c) => format!("Click to add to “{}”, or drag onto the timeline for an effect layer", c.name),
+        None => "Click to add an effect layer at the playhead (affects everything below), or drag onto a clip".into(),
+    };
+    ui.label(RichText::new(hint).small().color(theme::TEXT_DIM));
+    let w = ((ui.available_width() - 16.0) / 3.0).max(80.0);
+    let ctx = ui.ctx().clone();
+    let hover = ui.input(|i| i.pointer.hover_pos());
+    let mut animating = false;
+    for cat in EffectCategory::ALL {
+        widgets::section(ui, cat.label());
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            for k in EffectKind::ALL.into_iter().filter(|k| k.category() == cat) {
+                let next = ui.cursor().min;
+                let hovered = hover.map(|h| egui::Rect::from_min_size(next, egui::vec2(w, 70.0)).contains(h)).unwrap_or(false)
+                    && ui.ui_contains_pointer()
+                    && k.is_animated();
+                animating |= hovered;
+                let tex = app.previews.effect(&ctx, k, hovered).clone();
+                let r = widgets::image_tile(ui, k.label(), false, egui::vec2(w, 70.0), &tex, k.description());
+                r.dnd_set_drag_payload(DragItem::Effect(k));
+                if r.clicked() {
+                    app.apply_effect(k);
+                }
+            }
+        });
+    }
+    if animating {
+        ctx.request_repaint();
     }
 }
 
 fn filters_tab(app: &mut LumacutApp, ui: &mut Ui) {
-    ui.label(RichText::new("Select a clip, then click a filter (or drag onto a clip)").small().color(theme::TEXT_DIM));
+    ui.label(RichText::new("Select a clip, then click a look (or drag onto a clip)").small().color(theme::TEXT_DIM));
     ui.add_space(4.0);
-    let current = app.selected.and_then(|id| app.project.clip(id)).map(|c| c.filter);
     let w = ((ui.available_width() - 16.0) / 3.0).max(80.0);
+    widgets::section(ui, "LUT looks");
+    let sel_clip = app.selected.and_then(|id| app.project.clip(id)).map(|c| (c.id, c.lut.clone()));
+    let ctx = ui.ctx().clone();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+        for look in LutLook::ALL {
+            let tex = app.previews.lut(&ctx, look).clone();
+            let on = sel_clip.as_ref().map(|(_, l)| *l == Some(LutChoice::Builtin(look))).unwrap_or(false);
+            let r = widgets::image_tile(ui, look.label(), on, egui::vec2(w, 62.0), &tex, look.description());
+            r.dnd_set_drag_payload(DragItem::Lut(look));
+            if r.clicked() {
+                match &sel_clip {
+                    Some((id, _)) => app.apply_lut(*id, if on { None } else { Some(LutChoice::Builtin(look)) }),
+                    None => app.toast("Select a clip on the timeline first"),
+                }
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Load .cube LUT…").clicked() {
+            match &sel_clip {
+                Some((id, _)) => app.load_cube_dialog(*id),
+                None => app.toast("Select a clip on the timeline first"),
+            }
+        }
+        if sel_clip.as_ref().map(|(_, l)| l.is_some()).unwrap_or(false) && ui.button("Remove LUT").clicked() {
+            if let Some((id, _)) = &sel_clip {
+                app.apply_lut(*id, None);
+            }
+        }
+    });
+    widgets::section(ui, "Filters");
+    let current = app.selected.and_then(|id| app.project.clip(id)).map(|c| c.filter);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
         for f in FilterPreset::ALL {
@@ -388,6 +338,32 @@ fn filter_swatch(f: FilterPreset) -> Color32 {
 }
 
 fn elements_tab(app: &mut LumacutApp, ui: &mut Ui) {
+    ui.label(RichText::new("Click to add at the playhead, or drag onto the timeline. Hover to preview.").small().color(theme::TEXT_DIM));
+    let w2 = ((ui.available_width() - 8.0) / 2.0).max(100.0);
+    let ctx = ui.ctx().clone();
+    let hover = ui.input(|i| i.pointer.hover_pos());
+    let mut animating = false;
+    for cat in ElementCategory::ALL {
+        widgets::section(ui, cat.label());
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            for k in ElementKind::ALL.into_iter().filter(|k| k.category() == cat) {
+                let size = egui::vec2(w2, w2 * 9.0 / 16.0 + 18.0);
+                let next = ui.cursor().min;
+                let hovered = hover.map(|h| egui::Rect::from_min_size(next, size).contains(h)).unwrap_or(false) && ui.ui_contains_pointer();
+                animating |= hovered;
+                let tex = app.previews.element(&ctx, k, hovered).clone();
+                let r = widgets::image_tile(ui, k.label(), false, size, &tex, k.description());
+                r.dnd_set_drag_payload(DragItem::Element(k));
+                if r.clicked() {
+                    app.add_element(k, None);
+                }
+            }
+        });
+    }
+    if animating {
+        ctx.request_repaint();
+    }
     widgets::section(ui, "Color backgrounds");
     let w = ((ui.available_width() - 16.0) / 3.0).max(70.0);
     ui.horizontal_wrapped(|ui| {
@@ -410,4 +386,35 @@ fn elements_tab(app: &mut LumacutApp, ui: &mut Ui) {
             }
         }
     });
+}
+
+fn sounds_tab(app: &mut LumacutApp, ui: &mut Ui) {
+    ui.label(
+        RichText::new("▶ previews the sound. Click the name to add it at the playhead, or drag it onto the timeline.")
+            .small()
+            .color(theme::TEXT_DIM),
+    );
+    widgets::section(ui, "Sound effects");
+    for k in SfxKind::ALL {
+        ui.horizontal(|ui| {
+            if ui.small_button("▶").on_hover_text("Preview").clicked() {
+                app.preview_sound(k);
+            }
+            let r = ui
+                .add(egui::Button::new(RichText::new(k.label())).frame(false).sense(Sense::click_and_drag()))
+                .on_hover_text(format!("{} ({:.1} s)", k.description(), k.duration()));
+            r.dnd_set_drag_payload(DragItem::Sound(k));
+            if r.clicked() {
+                app.add_sound(k, None);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(14.0); // clear of the scrollbar
+                ui.label(RichText::new(format!("{:.1}s", k.duration())).small().color(theme::TEXT_DIM));
+            });
+        });
+    }
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("All sounds are generated by Lumacut and free to use in your videos.").small().color(theme::TEXT_DIM),
+    );
 }

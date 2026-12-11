@@ -29,6 +29,10 @@ pub enum DragItem {
     Transition(TransitionKind),
     Filter(FilterPreset),
     Solid([u8; 4]),
+    Effect(EffectKind),
+    Element(ElementKind),
+    Sound(SfxKind),
+    Lut(LutLook),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,8 +40,10 @@ pub enum LeftTab {
     Media,
     Text,
     Transitions,
+    Effects,
     Filters,
     Elements,
+    Sounds,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,6 +55,7 @@ pub enum InspTab {
     Speed,
     Animation,
     Effects,
+    Element,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -149,8 +156,17 @@ pub struct LumacutApp {
     pub focus_mode: bool,
     pub encoders: Arc<Mutex<Option<Vec<String>>>>,
     last_autosave: Instant,
+    /// Modification time of the project file when we last loaded/saved it.
+    disk_mtime: Option<std::time::SystemTime>,
+    last_disk_check: Instant,
     pub library_filter: String,
     pub script: Option<crate::script::UiScript>,
+    pub previews: ui::previews::Previews,
+    pub sfx_cache: std::collections::HashMap<SfxKind, std::sync::Arc<Vec<f32>>>,
+}
+
+fn file_mtime(p: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
 pub fn autosave_path() -> PathBuf {
@@ -168,6 +184,7 @@ impl LumacutApp {
             fonts.set_fallback(fd.font.as_ref().as_ref().to_vec());
         }
         let font_names = fonts.names();
+        let fonts_for_previews = fonts.clone();
         let clock = Arc::new(Clock::new());
         let engine = PlaybackEngine::new(ctx.clone(), clock.clone(), fonts.clone(), settings.preview_height);
         engine.set_decode(settings.hwaccel, settings.use_proxies);
@@ -220,8 +237,12 @@ impl LumacutApp {
             focus_mode: false,
             encoders,
             last_autosave: Instant::now(),
+            disk_mtime: None,
+            last_disk_check: Instant::now(),
             library_filter: String::new(),
             script: crate::script::UiScript::from_env(),
+            previews: ui::previews::Previews::new(fonts_for_previews),
+            sfx_cache: Default::default(),
         };
         if !app.ffmpeg_ok {
             app.toast_err("FFmpeg not found. Install it (winget install ffmpeg) or place ffmpeg.exe next to lumacut.exe.");
@@ -507,17 +528,14 @@ impl LumacutApp {
     }
 
     pub fn add_text_preset(&mut self, idx: usize, at: Option<f64>) {
-        let presets = ui::library::text_presets();
+        let presets = lumacut_core::presets::text_styles();
         let Some(preset) = presets.get(idx) else { return };
         let t = at.unwrap_or(self.playhead);
         let pr = preset.clone();
         let id = self.apply("Add text", |p| {
             let id = edit::add_text(p, pr.content.clone(), t, 3.0);
             if let Some(c) = p.clip_mut(id) {
-                c.transform.x.value = pr.x;
-                c.transform.y.value = pr.y;
-                c.anim_in = pr.anim_in;
-                c.anim_out = pr.anim_out;
+                pr.apply_to(c);
             }
             id
         });
@@ -540,6 +558,101 @@ impl LumacutApp {
         });
         self.selected = Some(clip);
         self.insp_tab = InspTab::Animation;
+    }
+
+    /// Whether effects can be applied to this clip (it has a picture).
+    pub fn clip_is_visual(&self, c: &Clip) -> bool {
+        match c.media_id().and_then(|m| self.project.media(m)) {
+            Some(m) => m.has_video,
+            None => true,
+        }
+    }
+
+    pub fn add_effect_to_clip(&mut self, clip: Id, kind: EffectKind) {
+        self.apply("Add effect", |p| {
+            if let Some(c) = p.clip_mut(clip) {
+                c.effects.push(Effect::new(kind));
+            }
+        });
+        self.selected = Some(clip);
+        self.insp_tab = InspTab::Effects;
+    }
+
+    /// Effect layer at `at` (default: playhead) that affects everything below.
+    pub fn add_effect_layer(&mut self, kind: EffectKind, at: Option<f64>) {
+        let t = at.unwrap_or(self.playhead);
+        let id = self.apply("Add effect layer", |p| edit::add_effect_layer(p, vec![Effect::new(kind)], t, 3.0));
+        self.selected = Some(id);
+        self.insp_tab = InspTab::Effects;
+    }
+
+    /// Library click: add to the selected visual clip, else as an effect layer.
+    pub fn apply_effect(&mut self, kind: EffectKind) {
+        let target = self.selected.and_then(|id| self.project.clip(id)).filter(|c| self.clip_is_visual(c) && !c.is_adjustment()).map(|c| c.id);
+        match target {
+            Some(id) => self.add_effect_to_clip(id, kind),
+            None => self.add_effect_layer(kind, None),
+        }
+    }
+
+    pub fn add_element(&mut self, kind: ElementKind, at: Option<f64>) {
+        let t = at.unwrap_or(self.playhead);
+        let dur = if kind.is_background() { 5.0 } else { 4.0 };
+        let id = self.apply("Add element", |p| edit::add_element(p, ElementContent::new(kind), t, dur));
+        self.selected = Some(id);
+        self.insp_tab = InspTab::Element;
+    }
+
+    /// Add a built-in sound effect at `at` (default: playhead).
+    pub fn add_sound(&mut self, kind: SfxKind, at: Option<f64>) {
+        let t = at.unwrap_or(self.playhead);
+        match lumacut_media::assets::sfx_asset(kind) {
+            Ok(asset) => {
+                let id = self.apply("Add sound", |p| edit::add_sound(p, asset, t));
+                if let Some(id) = id {
+                    self.selected = Some(id);
+                    self.insp_tab = InspTab::Audio;
+                }
+            }
+            Err(e) => self.toast_err(format!("Could not create the sound: {e:#}")),
+        }
+    }
+
+    /// Audition a sound effect without adding it.
+    pub fn preview_sound(&mut self, kind: SfxKind) {
+        if self.playing {
+            return;
+        }
+        let buf = self.sfx_cache.entry(kind).or_insert_with(|| std::sync::Arc::new(lumacut_core::sfx::render(kind))).clone();
+        self.audio.preview(buf);
+    }
+
+    pub fn apply_lut(&mut self, clip: Id, lut: Option<LutChoice>) {
+        let label = if lut.is_some() { "Apply LUT" } else { "Remove LUT" };
+        self.apply(label, |p| {
+            if let Some(c) = p.clip_mut(clip) {
+                c.lut = lut;
+                c.lut_strength = 1.0;
+            }
+        });
+        self.selected = Some(clip);
+    }
+
+    /// Pick a .cube file and apply it to `clip`.
+    pub fn load_cube_dialog(&mut self, clip: Id) {
+        let mut dlg = rfd::FileDialog::new().add_filter("3D LUT (.cube)", &["cube", "CUBE"]);
+        if let Some(d) = self.settings.last_dir.clone() {
+            dlg = dlg.set_directory(d);
+        }
+        let Some(path) = dlg.pick_file() else { return };
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        match lumacut_core::lut::Lut3D::parse_cube(&text) {
+            Ok(_) => {
+                self.apply_lut(clip, Some(LutChoice::File(path.to_string_lossy().into_owned())));
+                self.toast(format!("LUT applied: {}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+            }
+            Err(e) => self.toast_err(format!("Not a usable .cube LUT: {e}")),
+        }
     }
 
     pub fn apply_filter(&mut self, clip: Id, f: FilterPreset) {
@@ -639,6 +752,7 @@ impl LumacutApp {
                 self.pause();
                 self.project = p;
                 self.project_path = Some(path.to_path_buf());
+                self.disk_mtime = file_mtime(path);
                 self.history.clear();
                 self.selected = None;
                 self.playhead = 0.0;
@@ -690,6 +804,7 @@ impl LumacutApp {
         match res {
             Ok(()) => {
                 self.project_path = Some(path.to_path_buf());
+                self.disk_mtime = file_mtime(path);
                 self.dirty = false;
                 self.settings.push_recent(path);
                 self.toast(format!("Saved {}", path.display()));
@@ -699,6 +814,53 @@ impl LumacutApp {
                 self.toast_err(format!("Save failed: {e:#}"));
                 false
             }
+        }
+    }
+
+    /// Reload the project when another program (e.g. the Lumacut MCP server
+    /// driven by an AI assistant) changes the file. Unsaved local edits win:
+    /// the user is told instead.
+    fn watch_disk(&mut self, ctx: &Context) {
+        let Some(path) = self.project_path.clone() else { return };
+        ctx.request_repaint_after(Duration::from_millis(700));
+        if self.last_disk_check.elapsed() < Duration::from_millis(400) {
+            return;
+        }
+        self.last_disk_check = Instant::now();
+        let Some(m) = file_mtime(&path) else { return };
+        if self.disk_mtime == Some(m) {
+            return;
+        }
+        let first = self.disk_mtime.is_none();
+        self.disk_mtime = Some(m);
+        if first {
+            return;
+        }
+        if self.dirty {
+            self.toast_err("The project file was changed by another program. Save to overwrite it, or reopen it to load those changes.");
+            return;
+        }
+        let parsed = std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|s| Project::from_json(&s));
+        match parsed {
+            Ok(p) => {
+                let known: Vec<Id> = self.project.media.iter().map(|m| m.id).collect();
+                // Undoable, like any other edit.
+                self.history.push("External change", self.project.clone());
+                self.project = p;
+                for m in self.project.media.clone() {
+                    if !known.contains(&m.id) {
+                        self.media.request_thumbs(&m);
+                    }
+                }
+                if self.selected.is_some_and(|id| self.project.clip(id).is_none()) {
+                    self.selected = None;
+                }
+                self.playhead = self.playhead.min(self.project.duration());
+                self.revision += 1;
+                self.toast("Project updated from disk");
+            }
+            // Mid-write or invalid: try again on the next change.
+            Err(e) => log::warn!("reload of {} failed: {e:#}", path.display()),
         }
     }
 
@@ -929,6 +1091,7 @@ impl eframe::App for LumacutApp {
 
         self.sync_engines();
         self.autosave();
+        self.watch_disk(&ctx);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
         // Keep toasts animating.
         if !self.toasts.is_empty() {
