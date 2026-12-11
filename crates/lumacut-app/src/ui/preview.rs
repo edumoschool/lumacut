@@ -171,6 +171,32 @@ fn transform_at(c: &Clip, t: f64) -> [f32; 4] {
     ]
 }
 
+/// Sampled screen-space path of a clip's position keyframes plus one
+/// (screen point, timeline time) per keyframe. None when not animated.
+fn motion_path(c: &Clip, canvas: Rect) -> Option<(Vec<Pos2>, Vec<(Pos2, f64)>)> {
+    let (kx, ky) = (&c.transform.x.keys, &c.transform.y.keys);
+    if kx.len() + ky.len() < 2 {
+        return None;
+    }
+    let to_screen = |lt: f64| {
+        Pos2::new(
+            canvas.left() + canvas.width() * (0.5 + eval_param(&c.transform.x, lt)),
+            canvas.top() + canvas.height() * (0.5 + eval_param(&c.transform.y, lt)),
+        )
+    };
+    let mut times: Vec<f64> = kx.iter().chain(ky.iter()).map(|k| k.t).collect();
+    times.sort_by(|a, b| a.total_cmp(b));
+    times.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+    let (t0, t1) = (times[0], times[times.len() - 1]);
+    if t1 - t0 < 1e-3 {
+        return None;
+    }
+    let n = 120;
+    let line: Vec<Pos2> = (0..=n).map(|i| to_screen(t0 + (t1 - t0) * i as f64 / n as f64)).collect();
+    let dots = times.iter().map(|t| (to_screen(*t), c.start + t)).collect();
+    Some((line, dots))
+}
+
 fn point_in_quad(q: &[Pos2; 4], p: Pos2) -> bool {
     let mut sign = 0.0f32;
     for i in 0..4 {
@@ -297,9 +323,40 @@ fn gizmo(app: &mut LumacutApp, ui: &mut Ui, canvas: Rect) {
         app.preview.gizmo = None;
         app.preview.guides = (false, false);
     }
+    // Motion path of the selected clip (when its position is keyframed).
+    let path = app.selected.and_then(|id| app.project.clip(id)).and_then(|c| motion_path(c, canvas));
     if resp.clicked() {
         if let Some(pp) = pointer {
-            app.selected = quads.iter().rev().find(|(_, q)| point_in_quad(q, pp)).map(|(id, _)| *id);
+            // Clicking a keyframe dot on the path jumps to it.
+            let hit_dot = path.as_ref().and_then(|(_, dots)| dots.iter().find(|(p, _)| p.distance(pp) < 7.0).map(|(_, t)| *t));
+            if let (Some(t), Some(id)) = (hit_dot, app.selected) {
+                app.pause();
+                app.seek(t);
+                if let Some(c) = app.project.clip(id) {
+                    app.tl.key_sel = Some((id, t - c.start));
+                }
+            } else {
+                app.selected = quads.iter().rev().find(|(_, q)| point_in_quad(q, pp)).map(|(id, _)| *id);
+            }
+        }
+    }
+    if let Some((line, dots)) = &path {
+        let dash = Color32::from_rgba_unmultiplied(255, 255, 255, 150);
+        for w in line.windows(2).step_by(2) {
+            painter.line_segment([w[0], w[1]], Stroke::new(1.5, dash));
+        }
+        let ph = app.playhead;
+        let fps = app.project.settings.fps.max(1.0);
+        for (p, t) in dots {
+            let on = (t - ph).abs() < 0.5 / fps;
+            let s = 5.0;
+            let pts = vec![Pos2::new(p.x, p.y - s), Pos2::new(p.x + s, p.y), Pos2::new(p.x, p.y + s), Pos2::new(p.x - s, p.y)];
+            painter.add(egui::Shape::convex_polygon(pts, if on { theme::ACCENT } else { Color32::WHITE }, Stroke::new(1.0, Color32::BLACK)));
+        }
+        if let Some(hp) = resp.hover_pos() {
+            if dots.iter().any(|(p, _)| p.distance(hp) < 7.0) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
         }
     }
 

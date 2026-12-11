@@ -68,6 +68,7 @@ impl UiScript {
                     "animation" => InspTab::Animation,
                     "effects" => InspTab::Effects,
                     "element" => InspTab::Element,
+                    "keyframes" => InspTab::Keyframes,
                     _ => InspTab::Video,
                 }),
                 "left" => Step::Left(match arg {

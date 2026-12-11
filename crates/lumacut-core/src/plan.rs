@@ -116,6 +116,9 @@ pub fn visual_layers(project: &Project, t: f64) -> Vec<VisualLayer> {
             if t < vs || t >= ve {
                 continue;
             }
+            // Evaluate keyframed colour / strength / intensity values at t.
+            let resolved = clip.resolved((t - clip.start).max(0.0));
+            let clip: &Clip = &resolved;
             let mut mods = clip_mods(clip, t);
             // Outgoing modifiers when the next clip pushes this one away.
             if let Some(next) = track.clips.get(ci + 1) {
@@ -220,12 +223,14 @@ pub struct AudioSegment {
     pub fade_in: f64,
     pub fade_out: f64,
     pub denoise: bool,
+    /// Volume keyframes (clip-local times); override `volume` when present.
+    pub volume_keys: Vec<Keyframe>,
 }
 
 impl AudioSegment {
     /// Gain at timeline time `t` (fades + volume).
     pub fn gain_at(&self, t: f64) -> f32 {
-        let mut g = self.volume;
+        let mut g = crate::keys::eval_keys(&self.volume_keys, t - self.start, self.volume).max(0.0);
         if self.fade_in > 0.0 && t < self.start + self.fade_in {
             g *= ((t - self.start) / self.fade_in).clamp(0.0, 1.0) as f32;
         }
@@ -243,7 +248,8 @@ pub fn audio_segments(project: &Project) -> Vec<AudioSegment> {
             continue;
         }
         for c in &track.clips {
-            if c.freeze || c.volume <= 0.0 {
+            let volume_keys = c.keys(crate::keys::AnimProp::Volume).to_vec();
+            if c.freeze || (c.volume <= 0.0 && volume_keys.iter().all(|k| k.v <= 0.0)) {
                 continue;
             }
             let ClipContent::Media { media_id, in_point } = &c.content else { continue };
@@ -264,6 +270,7 @@ pub fn audio_segments(project: &Project) -> Vec<AudioSegment> {
                 fade_in: c.audio_fade_in,
                 fade_out: c.audio_fade_out,
                 denoise: c.denoise,
+                volume_keys,
             });
         }
     }

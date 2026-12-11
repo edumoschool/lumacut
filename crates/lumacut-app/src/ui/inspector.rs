@@ -2,7 +2,8 @@
 
 use crate::app::{InspTab, LumacutApp};
 use crate::theme;
-use crate::ui::widgets::{color3, color4, label, param_row, section, slider_row};
+use crate::ui::widgets::{color3, color4, curve_editor, diamond, key_row, label, nav_arrow, section, slider_row, KeySpec};
+use lumacut_core::keys::KEY_EPS;
 use egui::{RichText, Ui};
 use lumacut_core::*;
 
@@ -58,6 +59,9 @@ pub fn inspector(app: &mut LumacutApp, ui: &mut Ui) {
     if visual && !is_adj {
         tabs.push((InspTab::Effects, "Effects"));
     }
+    if visual || has_audio {
+        tabs.push((InspTab::Keyframes, "◆ Keyframes"));
+    }
     if !tabs.iter().any(|(t, _)| *t == app.insp_tab) {
         app.insp_tab = tabs.first().map(|t| t.0).unwrap_or(InspTab::Video);
     }
@@ -82,14 +86,15 @@ pub fn inspector(app: &mut LumacutApp, ui: &mut Ui) {
     let mut c = orig.clone();
     let mut actions: Vec<Action> = Vec::new();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match app.insp_tab {
-        InspTab::Video => video_tab(ui, &mut c, local_t, &app.project),
+        InspTab::Video => video_tab(ui, &mut c, local_t, &app.project, &mut actions),
         InspTab::Text => text_tab(ui, &mut c, &app.font_names),
-        InspTab::Color => color_tab(ui, &mut c, &mut actions),
+        InspTab::Color => color_tab(ui, &mut c, local_t, &mut actions),
         InspTab::Element => element_tab(ui, &mut c, &app.font_names),
-        InspTab::Audio => audio_tab(ui, &mut c, &mut actions, track_kind),
+        InspTab::Audio => audio_tab(ui, &mut c, local_t, &mut actions, track_kind),
         InspTab::Speed => speed_tab(ui, &mut c),
         InspTab::Animation => animation_tab(ui, &mut c, &app.project, id),
-        InspTab::Effects => effects_tab(ui, &mut c),
+        InspTab::Effects => effects_tab(ui, &mut c, local_t, &mut actions),
+        InspTab::Keyframes => keyframes_tab(ui, &mut c, local_t, &mut actions, visual, has_audio),
     });
 
     if c != orig {
@@ -108,11 +113,7 @@ pub fn inspector(app: &mut LumacutApp, ui: &mut Ui) {
             // Re-scale keyframe times.
             let k = orig.speed / c.speed;
             if let Some(slot) = app.project.clip_mut(id) {
-                for p in TransformProp::ALL {
-                    for key in &mut slot.transform.get_mut(p).keys {
-                        key.t *= k;
-                    }
-                }
+                slot.scale_key_times(k);
             }
         }
         if c.transition_in != orig.transition_in {
@@ -130,6 +131,10 @@ pub fn inspector(app: &mut LumacutApp, ui: &mut Ui) {
         match a {
             Action::Detach => app.detach_audio_selected(),
             Action::LoadCube => app.load_cube_dialog(id),
+            Action::Seek(lt) => {
+                app.pause();
+                app.seek(orig.start + lt);
+            }
         }
     }
 }
@@ -137,16 +142,172 @@ pub fn inspector(app: &mut LumacutApp, ui: &mut Ui) {
 enum Action {
     Detach,
     LoadCube,
+    /// Move the playhead to this clip-local time.
+    Seek(f64),
 }
 
-fn video_tab(ui: &mut Ui, c: &mut Clip, lt: f64, project: &Project) {
+/// Section header with "keyframe all" and ◀ ▶ over a group of properties.
+fn key_group_bar(ui: &mut Ui, c: &mut Clip, lt: f64, props: &[AnimProp], actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        let times: Vec<f64> = {
+            let mut ts: Vec<f64> = props.iter().flat_map(|p| c.keys(*p).iter().map(|k| k.t)).collect();
+            ts.sort_by(|a, b| a.total_cmp(b));
+            ts
+        };
+        let prev = times.iter().rev().find(|t| **t < lt - KEY_EPS).copied();
+        let next = times.iter().find(|t| **t > lt + KEY_EPS).copied();
+        let all_on = props.iter().all(|p| c.has_key(*p, lt));
+        let any_anim = props.iter().any(|p| c.is_prop_animated(*p));
+        if nav_arrow(ui, true, prev.is_some()) {
+            actions.push(Action::Seek(prev.unwrap_or(lt)));
+        }
+        let tip = if all_on { "Remove these keyframes at the playhead" } else { "Keyframe all of these at the playhead" };
+        if diamond(ui, all_on, any_anim, 12.0).on_hover_text(tip).clicked() {
+            for p in props {
+                if all_on {
+                    c.remove_key(*p, lt);
+                } else if !c.has_key(*p, lt) {
+                    c.add_key(*p, lt);
+                }
+            }
+        }
+        if nav_arrow(ui, false, next.is_some()) {
+            actions.push(Action::Seek(next.unwrap_or(lt)));
+        }
+        ui.label(RichText::new(if all_on { "Keyframe" } else { "Keyframe all" }).small().color(theme::TEXT_DIM));
+    });
+}
+
+fn seek_to(actions: &mut Vec<Action>, s: Option<f64>) {
+    if let Some(t) = s {
+        actions.push(Action::Seek(t));
+    }
+}
+
+fn keyframes_tab(ui: &mut Ui, c: &mut Clip, lt: f64, actions: &mut Vec<Action>, visual: bool, has_audio: bool) {
+    let times = c.key_times();
+    // Navigation over every keyframe of the clip.
+    section(ui, "Keyframes");
+    ui.horizontal(|ui| {
+        let prev = c.prev_key_time(lt);
+        let next = c.next_key_time(lt);
+        if nav_arrow(ui, true, prev.is_some()) {
+            seek_to(actions, prev);
+        }
+        let on = times.iter().any(|t| (t - lt).abs() < KEY_EPS);
+        diamond(ui, on, !times.is_empty(), 12.0);
+        if nav_arrow(ui, false, next.is_some()) {
+            seek_to(actions, next);
+        }
+        let txt = if on {
+            format!("Keyframe at {:.2}s", lt)
+        } else if times.is_empty() {
+            "No keyframes yet".to_string()
+        } else {
+            format!("{} keyframe time(s) — playhead at {:.2}s", times.len(), lt)
+        };
+        ui.label(RichText::new(txt).color(theme::TEXT));
+    });
+    ui.horizontal_wrapped(|ui| {
+        if visual && ui.button("◆ Key transform").on_hover_text("Keyframe position, scale, rotation and opacity at the playhead").clicked() {
+            for p in AnimProp::TRANSFORM {
+                if !c.has_key(p, lt) {
+                    c.add_key(p, lt);
+                }
+            }
+        }
+        if has_audio && !visual && ui.button("◆ Key volume").clicked() {
+            c.add_key(AnimProp::Volume, lt);
+        }
+        let on = times.iter().any(|t| (t - lt).abs() < KEY_EPS);
+        if on && ui.button("🗑 Delete keyframes here").clicked() {
+            c.delete_keys_at(lt);
+        }
+        if !times.is_empty() && ui.button("Clear all").on_hover_text("Remove every keyframe of this clip (values at the playhead are kept)").clicked() {
+            c.bake_keys(lt);
+        }
+    });
+
+    if times.is_empty() {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(
+                "Move the playhead, click ◆ next to any property (Video, Color, Audio, Effects) or above, then move the playhead \
+                 and change the value: a new keyframe is added automatically. Drag diamonds on the timeline to retime them.",
+            )
+            .small()
+            .color(theme::TEXT_DIM),
+        );
+        return;
+    }
+
+    // Curve of the motion leaving the keyframe at (or just before) the playhead.
+    let seg_start = times.iter().rev().find(|t| **t <= lt + KEY_EPS).copied();
+    let last = times.last().copied().unwrap_or(0.0);
+    section(ui, "Curve");
+    match seg_start {
+        Some(t0) if t0 < last - KEY_EPS => {
+            let t1 = times.iter().find(|t| **t > t0 + KEY_EPS).copied().unwrap_or(last);
+            ui.label(RichText::new(format!("Motion from {:.2}s to {:.2}s (all properties keyed at {:.2}s)", t0, t1, t0)).small().color(theme::TEXT_DIM));
+            let (mut ease, mut curve) = c.curve_at(t0).unwrap_or((Ease::EaseInOut, None));
+            if curve_editor(ui, &mut ease, &mut curve) {
+                c.set_curve_at(t0, ease, curve);
+            }
+            ui.horizontal(|ui| {
+                if ui.small_button("Apply to all keyframes").on_hover_text("Use this curve for every segment of this clip").clicked() {
+                    for t in &times {
+                        c.set_curve_at(*t, ease, curve);
+                    }
+                }
+            });
+        }
+        _ => {
+            ui.label(RichText::new("Put the playhead on (or after) a keyframe that has another keyframe after it to edit the curve between them.").small().color(theme::TEXT_DIM));
+        }
+    }
+
+    // Animated properties.
+    section(ui, "Animated properties");
+    let props = c.animated_props();
+    let mut clear = None;
+    for p in &props {
+        ui.horizontal(|ui| {
+            let n = c.keys(*p).len();
+            ui.label(RichText::new(p.label(c)).color(theme::TEXT));
+            ui.label(RichText::new(format!("{n} key{}", if n == 1 { "" } else { "s" })).small().color(theme::TEXT_DIM));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("✕").on_hover_text("Remove this animation (keeps the value at the playhead)").clicked() {
+                    clear = Some(*p);
+                }
+                let next = c.keys(*p).iter().find(|k| k.t > lt + KEY_EPS).map(|k| k.t);
+                let prev = c.keys(*p).iter().rev().find(|k| k.t < lt - KEY_EPS).map(|k| k.t);
+                if nav_arrow(ui, false, next.is_some()) {
+                    seek_to(actions, next);
+                }
+                if nav_arrow(ui, true, prev.is_some()) {
+                    seek_to(actions, prev);
+                }
+            });
+        });
+    }
+    if let Some(p) = clear {
+        c.clear_keys(p, lt);
+    }
+}
+
+fn video_tab(ui: &mut Ui, c: &mut Clip, lt: f64, project: &Project, actions: &mut Vec<Action>) {
     section(ui, "Transform");
-    param_row(ui, "Position X", &mut c.transform.x, lt, -1.0..=1.0, 100.0, "%", 0.0);
-    param_row(ui, "Position Y", &mut c.transform.y, lt, -1.0..=1.0, 100.0, "%", 0.0);
-    param_row(ui, "Scale", &mut c.transform.scale, lt, 0.05..=5.0, 100.0, "%", 1.0);
-    param_row(ui, "Rotation", &mut c.transform.rotation, lt, -180.0..=180.0, 1.0, "°", 0.0);
-    param_row(ui, "Opacity", &mut c.transform.opacity, lt, 0.0..=1.0, 100.0, "%", 1.0);
-    ui.label(RichText::new("◆ adds a keyframe at the playhead; edits then animate.").small().color(theme::TEXT_DIM));
+    key_group_bar(ui, c, lt, &AnimProp::TRANSFORM, actions);
+    for spec in [
+        KeySpec::pct("Position X", AnimProp::X, -100.0, 100.0, 0.0),
+        KeySpec::pct("Position Y", AnimProp::Y, -100.0, 100.0, 0.0),
+        KeySpec::pct("Scale", AnimProp::Scale, 5.0, 500.0, 1.0),
+        KeySpec::deg("Rotation", AnimProp::Rotation),
+        KeySpec::pct("Opacity", AnimProp::Opacity, 0.0, 100.0, 1.0),
+    ] {
+        seek_to(actions, key_row(ui, c, lt, &spec));
+    }
+    ui.label(RichText::new("◆ adds a keyframe at the playhead; once a property has one, edits at other times add keyframes automatically.").small().color(theme::TEXT_DIM));
 
     ui.horizontal(|ui| {
         label(ui, "Quick");
@@ -402,7 +563,7 @@ fn text_tab(ui: &mut Ui, c: &mut Clip, fonts: &[String]) {
     });
 }
 
-fn color_tab(ui: &mut Ui, c: &mut Clip, actions: &mut Vec<Action>) {
+fn color_tab(ui: &mut Ui, c: &mut Clip, lt: f64, actions: &mut Vec<Action>) {
     section(ui, "LUT (colour grade)");
     ui.horizontal(|ui| {
         label(ui, "Look");
@@ -432,10 +593,8 @@ fn color_tab(ui: &mut Ui, c: &mut Clip, actions: &mut Vec<Action>) {
         ui.label(txt).on_hover_text(path);
     }
     if c.lut.is_some() {
-        let mut s = c.lut_strength * 100.0;
-        if slider_row(ui, "Strength", &mut s, 0.0..=100.0, "%") {
-            c.lut_strength = s / 100.0;
-        }
+        let r = key_row(ui, c, lt, &KeySpec::pct("Strength", AnimProp::LutStrength, 0.0, 100.0, 1.0));
+        seek_to(actions, r);
     }
     section(ui, "Filter");
     ui.horizontal(|ui| {
@@ -447,51 +606,49 @@ fn color_tab(ui: &mut Ui, c: &mut Clip, actions: &mut Vec<Action>) {
         });
     });
     if c.filter != FilterPreset::None {
-        ui.horizontal(|ui| {
-            label(ui, "Strength");
-            let mut s = c.filter_strength * 100.0;
-            if ui.add(egui::Slider::new(&mut s, 0.0..=100.0).suffix("%").max_decimals(0)).changed() {
-                c.filter_strength = s / 100.0;
-            }
-        });
+        let r = key_row(ui, c, lt, &KeySpec::pct("Strength", AnimProp::FilterStrength, 0.0, 100.0, 1.0));
+        seek_to(actions, r);
     }
     section(ui, "Adjust");
-    let a = &mut c.color;
-    for (name, v) in [
-        ("Brightness", &mut a.brightness),
-        ("Contrast", &mut a.contrast),
-        ("Saturation", &mut a.saturation),
-        ("Exposure", &mut a.exposure),
-        ("Temperature", &mut a.temperature),
-        ("Tint", &mut a.tint),
-        ("Highlights", &mut a.highlights),
-        ("Shadows", &mut a.shadows),
-        ("Vignette", &mut a.vignette),
+    key_group_bar(ui, c, lt, &AnimProp::COLOR, actions);
+    for (name, p) in [
+        ("Brightness", AnimProp::Brightness),
+        ("Contrast", AnimProp::Contrast),
+        ("Saturation", AnimProp::Saturation),
+        ("Exposure", AnimProp::Exposure),
+        ("Temperature", AnimProp::Temperature),
+        ("Tint", AnimProp::Tint),
+        ("Highlights", AnimProp::Highlights),
+        ("Shadows", AnimProp::Shadows),
+        ("Vignette", AnimProp::Vignette),
     ] {
-        let mut pct = *v * 100.0;
-        if slider_row(ui, name, &mut pct, -100.0..=100.0, "") {
-            *v = pct / 100.0;
-        }
+        let mut spec = KeySpec::pct(name, p, -100.0, 100.0, 0.0);
+        spec.suffix = "";
+        seek_to(actions, key_row(ui, c, lt, &spec));
     }
     if ui.button("Reset all").clicked() {
+        for p in AnimProp::COLOR {
+            c.keys_mut(p).clear();
+        }
+        c.prune_keys();
         c.color = ColorAdjust::default();
         c.filter = FilterPreset::None;
     }
 }
 
-fn audio_tab(ui: &mut Ui, c: &mut Clip, actions: &mut Vec<Action>, track_kind: TrackKind) {
+fn audio_tab(ui: &mut Ui, c: &mut Clip, lt: f64, actions: &mut Vec<Action>, track_kind: TrackKind) {
     section(ui, "Volume");
+    seek_to(actions, key_row(ui, c, lt, &KeySpec::db("Volume", AnimProp::Volume)));
     ui.horizontal(|ui| {
-        label(ui, "Volume");
-        let mut db = if c.volume <= 0.0 { -60.0 } else { 20.0 * c.volume.log10() };
-        if ui.add(egui::Slider::new(&mut db, -60.0..=12.0).suffix(" dB").max_decimals(1)).changed() {
-            c.volume = if db <= -59.9 { 0.0 } else { 10f32.powf(db / 20.0) };
-        }
-        let muted = c.volume <= 0.0;
-        if ui.selectable_label(muted, "🔇").on_hover_text("Mute clip").clicked() {
-            c.volume = if muted { 1.0 } else { 0.0 };
+        label(ui, "");
+        let muted = c.value_at(AnimProp::Volume, lt) <= 0.0;
+        if ui.selectable_label(muted, "🔇 Mute").on_hover_text("Mute (at the playhead when the volume is keyframed)").clicked() {
+            c.set_value_at(AnimProp::Volume, lt, if muted { 1.0 } else { 0.0 });
         }
     });
+    if c.is_prop_animated(AnimProp::Volume) {
+        ui.label(RichText::new("Volume is keyframed: use it for ducking music under speech.").small().color(theme::TEXT_DIM));
+    }
     section(ui, "Fades");
     let max = c.duration / 2.0;
     ui.horizontal(|ui| {
@@ -622,14 +779,15 @@ fn animation_tab(ui: &mut Ui, c: &mut Clip, project: &Project, id: Id) {
     );
 }
 
-fn effects_tab(ui: &mut Ui, c: &mut Clip) {
+fn effects_tab(ui: &mut Ui, c: &mut Clip, lt: f64, actions: &mut Vec<Action>) {
     section(ui, if c.is_adjustment() { "Effects (applied to everything below)" } else { "Effects" });
     let mut remove = None;
     let mut swap = None;
     let n = c.effects.len();
-    for (i, e) in c.effects.iter_mut().enumerate() {
+    for i in 0..n {
         egui::Frame::group(ui.style()).inner_margin(6.0).show(ui, |ui| {
             ui.horizontal(|ui| {
+                let e = &mut c.effects[i];
                 ui.checkbox(&mut e.enabled, RichText::new(e.kind.label()).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("✕").on_hover_text("Remove effect").clicked() {
@@ -643,10 +801,9 @@ fn effects_tab(ui: &mut Ui, c: &mut Clip) {
                     }
                 });
             });
-            ui.horizontal(|ui| {
-                label(ui, "Intensity");
-                ui.add(egui::Slider::new(&mut e.intensity, 0.0..=1.0).max_decimals(2));
-            });
+            let r = key_row(ui, c, lt, &KeySpec::pct("Intensity", AnimProp::EffectIntensity(i as u8), 0.0, 100.0, c.effects[i].kind.default_intensity()));
+            seek_to(actions, r);
+            let e = &mut c.effects[i];
             if e.kind.is_animated() {
                 ui.horizontal(|ui| {
                     label(ui, "Speed");
@@ -656,10 +813,10 @@ fn effects_tab(ui: &mut Ui, c: &mut Clip) {
         });
     }
     if let Some(i) = remove {
-        c.effects.remove(i);
+        c.remove_effect_at(i);
     }
     if let Some((a, b)) = swap {
-        c.effects.swap(a, b);
+        c.swap_effects(a, b);
     }
     ui.horizontal(|ui| {
         label(ui, "Add");

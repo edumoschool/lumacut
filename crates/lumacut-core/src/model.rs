@@ -174,6 +174,10 @@ pub struct Clip {
     pub lut: Option<crate::lut::LutChoice>,
     #[serde(default = "one")]
     pub lut_strength: f32,
+    /// Keyframes of non-transform properties (colour, strengths, volume,
+    /// effect intensity). Transform keyframes live in `transform`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_tracks: Vec<crate::keys::KeyTrack>,
 }
 
 fn one() -> f32 {
@@ -210,6 +214,7 @@ impl Clip {
             effects: Vec::new(),
             lut: None,
             lut_strength: 1.0,
+            key_tracks: Vec::new(),
         }
     }
 
@@ -287,6 +292,28 @@ pub enum Ease {
     EaseOut,
     EaseInOut,
     Hold,
+    /// Overshoots, then settles.
+    Back,
+    Bounce,
+    Elastic,
+}
+
+impl Ease {
+    /// Curve presets offered for keyframes.
+    pub const ALL: [Ease; 8] = [Ease::Linear, Ease::EaseIn, Ease::EaseOut, Ease::EaseInOut, Ease::Back, Ease::Bounce, Ease::Elastic, Ease::Hold];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Ease::Linear => "Linear",
+            Ease::EaseIn => "Ease in",
+            Ease::EaseOut => "Ease out",
+            Ease::EaseInOut => "Ease in-out",
+            Ease::Hold => "Hold",
+            Ease::Back => "Overshoot",
+            Ease::Bounce => "Bounce",
+            Ease::Elastic => "Elastic",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -294,8 +321,12 @@ pub struct Keyframe {
     /// Time relative to clip start (timeline seconds).
     pub t: f64,
     pub v: f32,
+    /// Curve of the segment from this keyframe to the next.
     #[serde(default)]
     pub ease: Ease,
+    /// Custom cubic-bezier(x1, y1, x2, y2); overrides `ease` when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<[f32; 4]>,
 }
 
 /// An animatable scalar. If `keys` is empty the static `value` is used.

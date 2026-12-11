@@ -20,7 +20,10 @@ crates/
                  model.rs      Project / Track / Clip / keyframes (serde, saved as .lcp JSON)
                  edit.rs       Timeline operations: add, move, trim, split, ripple, freeze, snapping
                  history.rs    Snapshot undo/redo
-                 anim.rs       Keyframe interpolation, in/out/loop animations, transition modifiers + warps
+                 anim.rs       Easing, in/out/loop animations, transition modifiers + warps
+                 keys.rs       Keyframes on any property (AnimProp): transform keys live in
+                               Clip::transform, the rest in Clip::key_tracks; cubic-bezier curves,
+                               move/split/bake helpers; Clip::resolved(t) feeds the compositor
                  plan.rs       "What is visible/audible at time t" → layers
                  color.rs      Color grading LUTs, filter presets, chroma key
                  lut.rs        3D LUTs: 12 generated looks, .cube import, trilinear lookup
