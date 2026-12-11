@@ -31,6 +31,8 @@ enum Edge {
 enum Hit {
     Ruler,
     Clip(Id, Edge),
+    /// Keyframe diamond: clip and clip-local time.
+    Key(Id, f64),
     Row(usize),
     AboveRows,
     Empty,
@@ -95,6 +97,16 @@ fn clip_color(p: &Project, c: &Clip) -> Color32 {
     }
 }
 
+/// Keyframe diamonds sit this far above the clip's bottom edge.
+const KEY_Y: f32 = 7.0;
+
+/// Screen x of a keyframe, kept clear of the clip's edges so diamonds at
+/// the very start / end stay visible and clickable.
+fn key_x(g: &Geo, c: &Clip, kt: f64, x0: f32, x1: f32) -> f32 {
+    let x = g.x_of(c.start + kt);
+    if x1 - x0 > 14.0 { x.clamp(x0 + 6.0, x1 - 6.0) } else { x }
+}
+
 fn hit_test(p: &Project, rows: &[Row], g: &Geo, pos: Pos2) -> Hit {
     if pos.y < g.content.top() + RULER_H {
         return Hit::Ruler;
@@ -109,6 +121,17 @@ fn hit_test(p: &Project, rows: &[Row], g: &Geo, pos: Pos2) -> Hit {
                 let x0 = g.x_of(c.start);
                 let x1 = g.x_of(c.end());
                 if pos.x >= x0 - 1.0 && pos.x <= x1 + 1.0 {
+                    let ky = rr.bottom() - 1.0 - KEY_Y;
+                    if (pos.y - ky).abs() <= 7.0 {
+                        if let Some(kt) = c
+                            .key_times()
+                            .into_iter()
+                            .filter(|kt| (key_x(g, c, *kt, x0, x1) - pos.x).abs() <= 6.0)
+                            .min_by(|a, b| (key_x(g, c, *a, x0, x1) - pos.x).abs().total_cmp(&(key_x(g, c, *b, x0, x1) - pos.x).abs()))
+                        {
+                            return Hit::Key(c.id, kt);
+                        }
+                    }
                     let edge_w = EDGE_PX.min((x1 - x0) / 3.0);
                     let e = if pos.x - x0 <= edge_w {
                         Edge::Left
@@ -316,6 +339,7 @@ fn interact(app: &mut LumacutApp, ui: &mut Ui, rows: &[Row], g: &Geo) {
             match hit_test(&app.project, rows, g, hp) {
                 Hit::Clip(_, Edge::Left) | Hit::Clip(_, Edge::Right) => ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal),
                 Hit::Clip(_, Edge::Body) => ui.ctx().set_cursor_icon(egui::CursorIcon::Grab),
+                Hit::Key(..) => ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand),
                 _ => {}
             }
         }
@@ -323,6 +347,7 @@ fn interact(app: &mut LumacutApp, ui: &mut Ui, rows: &[Row], g: &Geo) {
     match app.tl.drag {
         TlDrag::TrimStart { .. } | TlDrag::TrimEnd { .. } => ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal),
         TlDrag::Move { .. } => ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing),
+        TlDrag::Key { .. } => ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal),
         _ => {}
     }
 
@@ -330,8 +355,21 @@ fn interact(app: &mut LumacutApp, ui: &mut Ui, rows: &[Row], g: &Geo) {
         let origin = ui.input(|i| i.pointer.press_origin()).or(pointer).unwrap_or_default();
         let t = g.t_of(origin.x).max(0.0);
         app.tl.drag = match hit_test(&app.project, rows, g, origin) {
+            Hit::Key(id, kt) => {
+                app.selected = Some(id);
+                app.tl.key_sel = Some((id, kt));
+                let locked = app.project.find_clip(id).map(|(ti, _)| app.project.tracks[ti].locked).unwrap_or(true);
+                if locked {
+                    TlDrag::None
+                } else {
+                    app.pause();
+                    app.checkpoint("Move keyframe");
+                    TlDrag::Key { clip: id, cur: kt }
+                }
+            }
             Hit::Clip(id, edge) => {
                 app.selected = Some(id);
+                app.tl.key_sel = None;
                 let locked = app.project.find_clip(id).map(|(ti, _)| app.project.tracks[ti].locked).unwrap_or(true);
                 if locked {
                     TlDrag::None
@@ -369,6 +407,26 @@ fn interact(app: &mut LumacutApp, ui: &mut Ui, rows: &[Row], g: &Geo) {
             app.tl.snap_line = None;
             match app.tl.drag {
                 TlDrag::Scrub => app.seek(t),
+                TlDrag::Key { clip, cur } => {
+                    if let Some(c) = app.project.clip(clip) {
+                        let fps = app.project.settings.fps.max(1.0);
+                        let frame = 1.0 / fps;
+                        // Frame-accurate, and never past the neighbouring keyframes.
+                        let mut lt = ((t - c.start) * fps).round() / fps;
+                        let times = c.key_times();
+                        let lo = times.iter().rev().find(|k| **k < cur - 1e-3).map(|k| k + frame).unwrap_or(0.0);
+                        let hi = times.iter().find(|k| **k > cur + 1e-3).map(|k| k - frame).unwrap_or(c.duration);
+                        lt = lt.clamp(lo, hi.max(lo));
+                        if (lt - cur).abs() > 1e-6 {
+                            let start = c.start;
+                            let new = app.project.clip_mut(clip).map(|c| c.move_keys(cur, lt)).unwrap_or(cur);
+                            app.tl.drag = TlDrag::Key { clip, cur: new };
+                            app.tl.key_sel = Some((clip, new));
+                            app.seek(start + new);
+                            app.changed();
+                        }
+                    }
+                }
                 TlDrag::TrimStart { clip } => {
                     let (s, line) = snap(app, t, Some(clip), g);
                     app.tl.snap_line = line;
@@ -444,8 +502,21 @@ fn interact(app: &mut LumacutApp, ui: &mut Ui, rows: &[Row], g: &Geo) {
     if resp.clicked() {
         if let Some(pp) = pointer {
             match hit_test(&app.project, rows, g, pp) {
-                Hit::Clip(id, _) => app.selected = Some(id),
+                Hit::Key(id, kt) => {
+                    app.selected = Some(id);
+                    app.tl.key_sel = Some((id, kt));
+                    if let Some(c) = app.project.clip(id) {
+                        let at = c.start + kt;
+                        app.pause();
+                        app.seek(at);
+                    }
+                }
+                Hit::Clip(id, _) => {
+                    app.selected = Some(id);
+                    app.tl.key_sel = None;
+                }
                 h => {
+                    app.tl.key_sel = None;
                     if h != Hit::Ruler {
                         app.selected = None;
                     }
@@ -457,7 +528,14 @@ fn interact(app: &mut LumacutApp, ui: &mut Ui, rows: &[Row], g: &Geo) {
     }
     if resp.secondary_clicked() {
         if let Some(pp) = pointer {
+            app.tl.context_key = None;
             app.tl.context_clip = match hit_test(&app.project, rows, g, pp) {
+                Hit::Key(id, kt) => {
+                    app.selected = Some(id);
+                    app.tl.key_sel = Some((id, kt));
+                    app.tl.context_key = Some((id, kt));
+                    Some(id)
+                }
                 Hit::Clip(id, _) => {
                     app.selected = Some(id);
                     Some(id)
@@ -528,7 +606,54 @@ fn interact(app: &mut LumacutApp, ui: &mut Ui, rows: &[Row], g: &Geo) {
     }
 }
 
+fn key_menu(app: &mut LumacutApp, ui: &mut Ui, id: Id, kt: f64) {
+    let Some(c) = app.project.clip(id) else { return };
+    let start = c.start;
+    let (cur_ease, cur_curve) = c.curve_at(kt).unwrap_or((Ease::EaseInOut, None));
+    let props: Vec<String> = c.animated_props().into_iter().filter(|p| c.has_key(*p, kt)).map(|p| p.label(c)).collect();
+    ui.label(RichText::new(format!("Keyframe at {:.2}s", kt)).strong());
+    ui.label(RichText::new(props.join(", ")).small().color(theme::TEXT_DIM));
+    ui.separator();
+    if ui.button("Go to keyframe").clicked() {
+        app.pause();
+        app.seek(start + kt);
+        ui.close();
+    }
+    if ui.button("Delete keyframe").clicked() {
+        app.apply("Delete keyframe", |p| {
+            if let Some(c) = p.clip_mut(id) {
+                c.delete_keys_at(kt);
+            }
+        });
+        app.tl.key_sel = None;
+        ui.close();
+    }
+    ui.separator();
+    ui.label(RichText::new("Curve to next keyframe").small().color(theme::TEXT_DIM));
+    for e in Ease::ALL {
+        let sel = cur_curve.is_none() && cur_ease == e;
+        if ui.selectable_label(sel, e.label()).clicked() {
+            app.apply("Keyframe curve", |p| {
+                if let Some(c) = p.clip_mut(id) {
+                    c.set_curve_at(kt, e, None);
+                }
+            });
+            ui.close();
+        }
+    }
+    if ui.selectable_label(cur_curve.is_some(), "Custom… (Keyframes tab)").clicked() {
+        app.pause();
+        app.seek(start + kt);
+        app.insp_tab = crate::app::InspTab::Keyframes;
+        ui.close();
+    }
+}
+
 fn context_menu(app: &mut LumacutApp, ui: &mut Ui) {
+    if let Some((id, kt)) = app.tl.context_key {
+        key_menu(app, ui, id, kt);
+        return;
+    }
     let Some(id) = app.tl.context_clip else {
         if ui.button("Paste here").clicked() {
             app.paste();
@@ -919,21 +1044,24 @@ fn draw_clip(app: &LumacutApp, p: &egui::Painter, c: &Clip, cr: Rect, g: &Geo, k
         inner.line_segment([Pos2::new(fx, cr.top() + 15.0), Pos2::new(cr.right(), cr.bottom())], Stroke::new(1.0, fade_col));
     }
 
-    // Keyframe diamonds.
-    let mut key_times: Vec<f64> = Vec::new();
-    for prop in TransformProp::ALL {
-        for k in &c.transform.get(prop).keys {
-            if !key_times.iter().any(|t| (t - k.t).abs() < 1e-3) {
-                key_times.push(k.t);
-            }
-        }
+    // Keyframe diamonds (every animated property), joined by a thin track.
+    let key_times = c.key_times();
+    let y = cr.bottom() - KEY_Y;
+    if key_times.len() > 1 {
+        let xa = key_x(g, c, key_times[0], cr.left(), cr.right());
+        let xb = key_x(g, c, key_times[key_times.len() - 1], cr.left(), cr.right());
+        inner.line_segment([Pos2::new(xa, y), Pos2::new(xb, y)], Stroke::new(1.0, Color32::from_white_alpha(70)));
     }
+    let key_sel = app.tl.key_sel.filter(|(id, _)| *id == c.id).map(|(_, t)| t);
     for kt in key_times {
-        let x = g.x_of(c.start + kt);
-        let y = cr.bottom() - 6.0;
+        let x = key_x(g, c, kt, cr.left(), cr.right());
         let on = ((c.start + kt) - playhead).abs() < 0.5 / app.project.settings.fps;
-        let pts = vec![Pos2::new(x, y - 4.0), Pos2::new(x + 4.0, y), Pos2::new(x, y + 4.0), Pos2::new(x - 4.0, y)];
-        inner.add(egui::Shape::convex_polygon(pts, if on { theme::ACCENT } else { Color32::WHITE }, Stroke::new(1.0, Color32::BLACK)));
+        let sel = key_sel.map(|s| (s - kt).abs() < 1e-3).unwrap_or(false);
+        let s = if sel { 5.5 } else { 4.5 };
+        let pts = vec![Pos2::new(x, y - s), Pos2::new(x + s, y), Pos2::new(x, y + s), Pos2::new(x - s, y)];
+        let fill = if sel || on { theme::ACCENT } else { Color32::WHITE };
+        let stroke = if sel { Stroke::new(1.5, Color32::WHITE) } else { Stroke::new(1.0, Color32::BLACK) };
+        inner.add(egui::Shape::convex_polygon(pts, fill, stroke));
     }
 
     // Selection border with trim handles.

@@ -56,6 +56,7 @@ pub enum InspTab {
     Animation,
     Effects,
     Element,
+    Keyframes,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -65,6 +66,8 @@ pub enum TlDrag {
     Move { clip: Id, grab_dt: f64, orig_track: Id },
     TrimStart { clip: Id },
     TrimEnd { clip: Id },
+    /// Retiming the keyframes at clip-local time `cur`.
+    Key { clip: Id, cur: f64 },
 }
 
 pub struct TimelineState {
@@ -79,6 +82,10 @@ pub struct TimelineState {
     pub context_clip: Option<Id>,
     pub snap_line: Option<f64>,
     pub follow: bool,
+    /// Selected keyframe group on the timeline: (clip, clip-local time).
+    pub key_sel: Option<(Id, f64)>,
+    /// Keyframe group the context menu is open for.
+    pub context_key: Option<(Id, f64)>,
 }
 
 impl Default for TimelineState {
@@ -88,6 +95,8 @@ impl Default for TimelineState {
             scroll_x: 0.0,
             scroll_y: 0.0,
             drag: TlDrag::None,
+            key_sel: None,
+            context_key: None,
             ghost: None,
             context_clip: None,
             snap_line: None,
@@ -442,7 +451,62 @@ impl LumacutApp {
         }
     }
 
+    /// Seek to the previous / next keyframe of the selected clip.
+    pub fn jump_keyframe(&mut self, forward: bool) {
+        let Some(c) = self.selected.and_then(|id| self.project.clip(id)) else { return };
+        let lt = self.playhead - c.start;
+        let target = if forward { c.next_key_time(lt) } else { c.prev_key_time(lt) };
+        if let Some(t) = target {
+            let (id, abs) = (c.id, c.start + t);
+            self.pause();
+            self.seek(abs);
+            self.tl.key_sel = Some((id, t));
+        }
+    }
+
+    /// Toggle transform keyframes of the selected clip at the playhead.
+    pub fn toggle_transform_keys(&mut self) {
+        let Some(id) = self.selected else { return };
+        let Some(c) = self.project.clip(id) else { return };
+        let lt = self.playhead - c.start;
+        if lt < -1e-6 || lt > c.duration + 1e-6 {
+            self.toast("Move the playhead over the clip to add a keyframe");
+            return;
+        }
+        let lt = lt.clamp(0.0, c.duration);
+        let all = AnimProp::TRANSFORM.iter().all(|p| c.has_key(*p, lt));
+        self.apply(if all { "Remove keyframe" } else { "Add keyframe" }, |p| {
+            if let Some(c) = p.clip_mut(id) {
+                for prop in AnimProp::TRANSFORM {
+                    if all {
+                        c.remove_key(prop, lt);
+                    } else if !c.has_key(prop, lt) {
+                        c.add_key(prop, lt);
+                    }
+                }
+            }
+        });
+    }
+
+    /// Delete the keyframes selected on the timeline. Returns false when
+    /// there was no keyframe selection.
+    pub fn delete_selected_keys(&mut self) -> bool {
+        let Some((id, lt)) = self.tl.key_sel.take() else { return false };
+        if !self.project.clip(id).map(|c| c.key_times().iter().any(|t| (t - lt).abs() < lumacut_core::keys::KEY_EPS)).unwrap_or(false) {
+            return false;
+        }
+        self.apply("Delete keyframe", |p| {
+            if let Some(c) = p.clip_mut(id) {
+                c.delete_keys_at(lt);
+            }
+        });
+        true
+    }
+
     pub fn delete_selected(&mut self, ripple: bool) {
+        if !ripple && self.delete_selected_keys() {
+            return;
+        }
         if let Some(id) = self.selected.take() {
             if ripple {
                 self.apply("Ripple delete", |p| edit::ripple_delete(p, id));
@@ -975,6 +1039,15 @@ impl LumacutApp {
         }
         if c(Modifiers::NONE, Key::Delete) || c(Modifiers::NONE, Key::Backspace) {
             self.delete_selected(false);
+        }
+        if c(Modifiers::ALT, Key::ArrowLeft) {
+            self.jump_keyframe(false);
+        }
+        if c(Modifiers::ALT, Key::ArrowRight) {
+            self.jump_keyframe(true);
+        }
+        if c(Modifiers::ALT, Key::K) {
+            self.toggle_transform_keys();
         }
         if c(Modifiers::SHIFT, Key::ArrowLeft) {
             self.step_frames(-(self.project.settings.fps.round() as i64));

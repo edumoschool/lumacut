@@ -21,7 +21,13 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
 
 **Visuals**
 - Transform: position, scale, rotation, opacity, crop, flip — editable on the canvas with handles
-- **Keyframes** on position / scale / rotation / opacity (eased interpolation)
+- **Keyframes like CapCut**: animate position, scale, rotation, opacity, all 9 colour adjustments,
+  filter and LUT strength, volume (ducking) and every effect's intensity. ◀ ◆ ▶ next to each slider
+  adds a keyframe and jumps between keyframes; once a property has a keyframe, changing it at another
+  time adds one automatically. Curves: linear, ease in/out, overshoot, bounce, elastic, hold, or a
+  custom cubic-bezier edited with draggable handles (Keyframes tab). Timeline diamonds can be
+  clicked, dragged to retime, right-clicked for curves and deleted with Delete; the player draws the
+  motion path of animated positions.
 - **44 transitions**: dissolves, wipes, slides, pushes, whips, glitch, heart/diamond/clock masks, and 3D / organic
   ones: cube, page flip, flip, swap, cross zoom, zoom blur, dreamy zoom, ripple, film burn, crosswarp
 - **45 effects** in 9 categories (colour, blur, shadow & glow, glitch, retro, stylize, distort, light & weather,
@@ -127,7 +133,7 @@ get its source, as the GPL requires. Keep those files when redistributing.
 
 ## AI assistants (MCP)
 
-`lumacut-mcp.exe` is a [Model Context Protocol](https://modelcontextprotocol.io) server (stdio) with 26 tools:
+`lumacut-mcp.exe` is a [Model Context Protocol](https://modelcontextprotocol.io) server (stdio) with 27 tools:
 create/open projects, import media, add text, effects, transitions, LUTs, elements and sound effects,
 keyframes, split/move/delete, undo, preview frames and contact sheets, and export. Every edit is
 saved to the `.lcp` file at once, and an open Lumacut window reloads it live.
@@ -154,7 +160,8 @@ transition, a whoosh on each cut and a film LUT, then export it."*
 | ↑ / ↓, Home / End | Previous/next edit point, start/end |
 | S or Ctrl+B | Split at playhead |
 | Q / W | Trim selected clip start / end to playhead |
-| Delete, Shift+Delete | Delete, ripple delete |
+| Delete, Shift+Delete | Delete (selected keyframe first), ripple delete |
+| Alt+← / Alt+→, Alt+K | Previous / next keyframe, keyframe transform at playhead |
 | Ctrl+C / X / V / D | Copy / cut / paste / duplicate |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | F | Freeze frame · N toggles snapping |

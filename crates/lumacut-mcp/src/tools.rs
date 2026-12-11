@@ -159,6 +159,93 @@ impl Args<'_> {
 }
 
 // ---------------------------------------------------------------------------
+// Keyframes
+// ---------------------------------------------------------------------------
+
+const KEY_PROPS: &[&str] = &[
+    "x",
+    "y",
+    "scale",
+    "rotation",
+    "opacity",
+    "brightness",
+    "contrast",
+    "saturation",
+    "exposure",
+    "temperature",
+    "tint",
+    "highlights",
+    "shadows",
+    "vignette",
+    "filter_strength",
+    "lut_strength",
+    "volume",
+    "effect_intensity",
+];
+
+fn key_prop(name: &str, effect_index: Option<Id>) -> Result<AnimProp> {
+    Ok(match norm(name).as_str() {
+        "x" | "positionx" => AnimProp::X,
+        "y" | "positiony" => AnimProp::Y,
+        "scale" | "zoom" => AnimProp::Scale,
+        "rotation" | "rotate" => AnimProp::Rotation,
+        "opacity" | "alpha" => AnimProp::Opacity,
+        "brightness" => AnimProp::Brightness,
+        "contrast" => AnimProp::Contrast,
+        "saturation" => AnimProp::Saturation,
+        "exposure" => AnimProp::Exposure,
+        "temperature" => AnimProp::Temperature,
+        "tint" => AnimProp::Tint,
+        "highlights" => AnimProp::Highlights,
+        "shadows" => AnimProp::Shadows,
+        "vignette" => AnimProp::Vignette,
+        "filterstrength" | "filter" => AnimProp::FilterStrength,
+        "lutstrength" | "lut" => AnimProp::LutStrength,
+        "volume" | "gain" => AnimProp::Volume,
+        s if s.starts_with("effectintensity") || s == "intensity" => {
+            let i = effect_index.or_else(|| s.trim_start_matches("effectintensity").parse().ok()).unwrap_or(0);
+            AnimProp::EffectIntensity(i.min(255) as u8)
+        }
+        other => bail!("unknown property `{other}`: use one of {}", KEY_PROPS.join(", ")),
+    })
+}
+
+/// Multiplier from stored units to the units the tools use.
+fn key_value_out(p: AnimProp, v: f32) -> f32 {
+    if AnimProp::COLOR.contains(&p) || p == AnimProp::FilterStrength {
+        v * 100.0
+    } else {
+        v
+    }
+}
+
+fn key_value_in(p: AnimProp, v: f32) -> f32 {
+    let (lo, hi) = p.range();
+    match p {
+        AnimProp::X | AnimProp::Y | AnimProp::Rotation => v,
+        AnimProp::Scale => v.clamp(0.01, 20.0),
+        _ if AnimProp::COLOR.contains(&p) || p == AnimProp::FilterStrength => (v / 100.0).clamp(lo, hi),
+        _ => v.clamp(lo, hi),
+    }
+}
+
+fn key_json(c: &Clip, kf: &Keyframe, scale: f32) -> Value {
+    let mut o = json!({ "time": round3(c.start + kf.t), "value": r32(kf.v * scale) });
+    if kf.ease != Ease::EaseInOut {
+        o["ease"] = json!(id_of(kf.ease));
+    }
+    if let Some(cv) = kf.curve {
+        o["curve"] = json!(cv.map(r32));
+    }
+    o
+}
+
+fn pick_id<T: Debug + Copy>(all: &[T], key: &str, what: &str) -> Result<T> {
+    let k = norm(key);
+    all.iter().copied().find(|x| norm(&id_of(*x)) == k).ok_or_else(|| anyhow!("unknown {what} `{key}`"))
+}
+
+// ---------------------------------------------------------------------------
 // Tool definitions
 // ---------------------------------------------------------------------------
 
@@ -533,15 +620,37 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "add_keyframe",
             "Add keyframe",
-            "Animate a clip property over time (e.g. a slow zoom: scale 1.0 at the clip start, 1.3 at its end). Values between keyframes are interpolated.",
+            "Animate a clip property over time (e.g. a slow zoom: scale 1.0 at the clip start, 1.3 at its end; a colour fade: saturation -100 then 0; music ducking: volume keyframes). \
+             Values between keyframes are interpolated with the curve of the earlier keyframe. Adding a keyframe where one exists updates it. \
+             Units: x/y as update_clip (fractions of the canvas), scale (1 = 100%), rotation in degrees, opacity 0..1, colour properties -100..100 (as adjust_color), \
+             filter_strength 0..100, lut_strength 0..1, volume 0..4, effect_intensity 0..1 (with effect_index).",
             schema(
                 json!({
                     "clip_id": n("Clip"),
-                    "property": e(vec!["x".into(), "y".into(), "scale".into(), "rotation".into(), "opacity".into()], "Property to animate"),
+                    "property": e(KEY_PROPS.iter().map(|s| s.to_string()).collect(), "Property to animate"),
                     "time": n("Timeline time in seconds (inside the clip)"),
-                    "value": n("Value at that time (same units as update_clip)"),
+                    "value": n("Value at that time (units above)"),
+                    "effect_index": n("For effect_intensity: index of the effect on the clip (0 = first)"),
+                    "ease": e(Ease::ALL.iter().map(|x| id_of(*x)).collect(), "Curve from this keyframe to the next: linear, ease_in, ease_out, ease_in_out (default), back (overshoot), bounce, elastic or hold (jump)"),
+                    "curve": json!({ "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "Custom cubic-bezier [x1, y1, x2, y2] like CSS (overrides ease), e.g. [0.2, 0.9, 0.3, 1.0]" }),
                 }),
                 &["clip_id", "property", "time", "value"],
+            ),
+            false,
+            false,
+        ),
+        tool(
+            "remove_keyframe",
+            "Remove keyframes",
+            "Remove keyframes from a clip. With time and property: that one keyframe. With only time: every keyframe at that time. With only property: that property's whole animation. With neither: all keyframes. The property keeps its value at the removed time.",
+            schema(
+                json!({
+                    "clip_id": n("Clip"),
+                    "property": e(KEY_PROPS.iter().map(|s| s.to_string()).collect(), "Property (optional)"),
+                    "time": n("Timeline time in seconds (optional)"),
+                    "effect_index": n("For effect_intensity: index of the effect"),
+                }),
+                &["clip_id"],
             ),
             false,
             false,
@@ -740,6 +849,7 @@ impl Tools {
             "adjust_color" => self.adjust_color(a),
             "update_clip" => self.update_clip(a),
             "add_keyframe" => self.add_keyframe(a),
+            "remove_keyframe" => self.remove_keyframe(a),
             "split_clip" => self.split_clip(a),
             "move_clip" => self.move_clip(a),
             "delete_clip" => self.delete_clip(a),
@@ -1161,7 +1271,11 @@ impl Tools {
                     _ => &mut c.color.vignette,
                 };
                 *slot = v;
+                if let Ok(pr) = key_prop(k, None) {
+                    c.keys_mut(pr).clear();
+                }
             }
+            c.prune_keys();
             Ok(())
         })?;
         Ok(Out::Json(self.clip_json(cid)?))
@@ -1182,6 +1296,8 @@ impl Tools {
                 }
                 if let Some(v) = a.f32("volume")? {
                     c.volume = v.clamp(0.0, 4.0);
+                    c.keys_mut(AnimProp::Volume).clear();
+                    c.prune_keys();
                 }
                 if let Some(v) = a.f64("fade_in")? {
                     c.audio_fade_in = v.max(0.0);
@@ -1221,12 +1337,7 @@ impl Tools {
                 let c = p.clip_mut(cid).expect("found");
                 c.speed = s;
                 c.duration = orig.duration.min(want).max(edit::MIN_CLIP);
-                let k = orig.speed / s;
-                for prop in TransformProp::ALL {
-                    for key in &mut c.transform.get_mut(prop).keys {
-                        key.t *= k;
-                    }
-                }
+                c.scale_key_times(orig.speed / s);
                 edit::trim_end(p, cid, orig.start + want);
             }
             if let Some(st) = start {
@@ -1247,16 +1358,18 @@ impl Tools {
 
     fn add_keyframe(&mut self, a: &Args) -> Result<Out> {
         let cid = a.req_id("clip_id")?;
-        let prop = match norm(a.req_str("property")?).as_str() {
-            "x" | "positionx" => TransformProp::X,
-            "y" | "positiony" => TransformProp::Y,
-            "scale" | "zoom" => TransformProp::Scale,
-            "rotation" | "rotate" => TransformProp::Rotation,
-            "opacity" | "alpha" => TransformProp::Opacity,
-            other => bail!("unknown property `{other}`: use x, y, scale, rotation or opacity"),
-        };
+        let prop = key_prop(a.req_str("property")?, a.id("effect_index")?)?;
         let t = a.req_f64("time")?;
-        let v = a.req_f64("value")? as f32;
+        let v = key_value_in(prop, a.req_f64("value")? as f32);
+        let ease = a.str("ease").map(|e| pick(&Ease::ALL, Ease::label, e, "ease").or_else(|_| pick_id(&Ease::ALL, e, "ease"))).transpose()?;
+        let curve = match a.get("curve") {
+            None => None,
+            Some(v) => {
+                let xs: Vec<f32> = v.as_array().map(|a| a.iter().filter_map(Value::as_f64).map(|x| x as f32).collect()).unwrap_or_default();
+                ensure!(xs.len() == 4, "`curve` must be 4 numbers [x1, y1, x2, y2]");
+                Some([xs[0].clamp(0.0, 1.0), xs[1], xs[2].clamp(0.0, 1.0), xs[3]])
+            }
+        };
         let n = self.edit(|p| {
             let c = p.clip_mut(cid).ok_or_else(|| anyhow!("no clip with id {cid}"))?;
             ensure!(
@@ -1265,16 +1378,45 @@ impl Tools {
                 c.start,
                 c.end()
             );
-            let local = (t - c.start).clamp(0.0, c.duration);
-            let param = c.transform.get_mut(prop);
-            if param.keys.is_empty() {
-                // Keep the current value as the starting point.
-                param.value = v;
+            if let AnimProp::EffectIntensity(i) = prop {
+                ensure!((i as usize) < c.effects.len(), "clip has {} effect(s); effect_index {i} is out of range", c.effects.len());
             }
-            anim::set_key(param, local, v);
-            Ok(param.keys.len())
+            let local = (t - c.start).clamp(0.0, c.duration);
+            c.set_key(prop, local, v);
+            if ease.is_some() || curve.is_some() {
+                let k = c.keys_mut(prop).iter_mut().find(|k| (k.t - local).abs() < keys::KEY_EPS).expect("just added");
+                k.ease = ease.unwrap_or(k.ease);
+                k.curve = curve;
+            }
+            Ok(c.keys(prop).len())
         })?;
-        Ok(Out::Text(format!("Clip {cid} {prop:?} now has {n} keyframe(s).")))
+        Ok(Out::Text(format!("Clip {cid} {} now has {n} keyframe(s).", prop.id())))
+    }
+
+    fn remove_keyframe(&mut self, a: &Args) -> Result<Out> {
+        let cid = a.req_id("clip_id")?;
+        let prop = a.str("property").map(|s| key_prop(s, a.id("effect_index").ok().flatten())).transpose()?;
+        let t = a.f64("time")?;
+        let removed = self.edit(|p| {
+            let c = p.clip_mut(cid).ok_or_else(|| anyhow!("no clip with id {cid}"))?;
+            let count = |c: &Clip| c.animated_props().iter().map(|p| c.keys(*p).len()).sum::<usize>();
+            let before = count(c);
+            let local = t.map(|t| (t - c.start).clamp(0.0, c.duration));
+            match (prop, local) {
+                (Some(pr), Some(lt)) => {
+                    ensure!(c.has_key(pr, lt), "{} has no keyframe at {:.3}s", pr.id(), t.unwrap_or_default());
+                    c.remove_key(pr, lt);
+                }
+                (None, Some(lt)) => c.delete_keys_at(lt),
+                (Some(pr), None) => {
+                    let lt = c.keys(pr).first().map(|k| k.t).unwrap_or(0.0);
+                    c.clear_keys(pr, lt);
+                }
+                (None, None) => c.bake_keys(0.0),
+            }
+            Ok(before - count(c))
+        })?;
+        Ok(Out::Text(format!("Removed {removed} keyframe(s) from clip {cid}.")))
     }
 
     fn split_clip(&mut self, a: &Args) -> Result<Out> {
@@ -1946,7 +2088,7 @@ fn clip_json(p: &Project, c: &Clip) -> Value {
         if !prm.keys.is_empty() {
             transform.insert(
                 k.into(),
-                json!({ "keyframes": prm.keys.iter().map(|kf| json!({ "time": round3(c.start + kf.t), "value": r32(kf.v) })).collect::<Vec<_>>() }),
+                json!({ "keyframes": prm.keys.iter().map(|kf| key_json(c, kf, 1.0)).collect::<Vec<_>>() }),
             );
         } else if (prm.value - def).abs() > 1e-4 {
             transform.insert(k.into(), json!(r32(prm.value)));
@@ -1954,6 +2096,14 @@ fn clip_json(p: &Project, c: &Clip) -> Value {
     }
     if !transform.is_empty() {
         o.insert("transform".into(), Value::Object(transform));
+    }
+    if !c.key_tracks.is_empty() {
+        let mut anims = Map::new();
+        for kt in &c.key_tracks {
+            let scale = key_value_out(kt.prop, 1.0);
+            anims.insert(kt.prop.id(), json!(kt.keys.iter().map(|kf| key_json(c, kf, scale)).collect::<Vec<_>>()));
+        }
+        o.insert("keyframes".into(), Value::Object(anims));
     }
     if let Some(t) = c.transition_in {
         o.insert("transition_in".into(), json!({ "type": id_of(t.kind), "duration": round3(t.duration) }));
@@ -2064,12 +2214,27 @@ mod tests {
         assert!(tools.call("apply_lut", &json!({ "clip_id": eid, "lut": "nope" }))["isError"].as_bool().unwrap_or(false));
         assert!(tools.call("update_element", &json!({ "clip_id": tid, "title": "x" }))["isError"].as_bool().unwrap_or(false));
         ok(tools.call("add_keyframe", &json!({ "clip_id": tid, "property": "scale", "time": 2.5, "value": 1.4 })));
+        // Keyframes on any property, with curves.
+        ok(tools.call("add_keyframe", &json!({ "clip_id": tid, "property": "saturation", "time": 0.5, "value": -100, "ease": "bounce" })));
+        ok(tools.call("add_keyframe", &json!({ "clip_id": tid, "property": "saturation", "time": 1.5, "value": 0, "curve": [0.2, 0.9, 0.3, 1.0] })));
+        ok(tools.call("add_keyframe", &json!({ "clip_id": tid, "property": "effect_intensity", "effect_index": 0, "time": 1.0, "value": 0.2 })));
+        assert!(tools.call("add_keyframe", &json!({ "clip_id": tid, "property": "effect_intensity", "effect_index": 7, "time": 1.0, "value": 0.2 }))["isError"].as_bool().unwrap_or(false));
+        assert!(tools.call("add_keyframe", &json!({ "clip_id": tid, "property": "wobble", "time": 1.0, "value": 1 }))["isError"].as_bool().unwrap_or(false));
+        let sat = tools.clip_json(tid).unwrap()["keyframes"]["saturation"].clone();
+        assert_eq!(sat[0]["value"], json!(-100.0));
+        assert_eq!(sat[0]["ease"], json!("bounce"));
+        assert_eq!(sat[1]["curve"], json!([0.2, 0.9, 0.3, 1.0]));
+        ok(tools.call("add_keyframe", &json!({ "clip_id": tid, "property": "effect_intensity", "effect_index": 0, "time": 2.0, "value": 0.9 })));
+        ok(tools.call("remove_keyframe", &json!({ "clip_id": tid, "property": "effect_intensity", "effect_index": 0, "time": 2.0 })));
         // The file on disk is the source of truth.
         let disk = Project::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!((disk.settings.width, disk.settings.height), (1080, 1920));
         let c = disk.clip(tid).unwrap();
         assert_eq!(c.effects.len(), 1);
         assert_eq!(c.transform.scale.keys.len(), 2);
+        assert_eq!(c.keys(AnimProp::Saturation).len(), 2);
+        assert_eq!(c.keys(AnimProp::Saturation)[0].ease, Ease::Bounce);
+        assert_eq!(c.keys(AnimProp::EffectIntensity(0)).len(), 1);
         assert!(matches!(&c.content, ClipContent::Text(t) if t.text == "Hi!" && t.color == [255, 0, 0, 255]));
         assert!(disk.tracks.iter().flat_map(|t| &t.clips).any(|c| c.is_adjustment()));
         let ec = disk.clip(eid).unwrap();

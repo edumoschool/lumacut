@@ -258,7 +258,7 @@ pub fn trim_start(project: &mut Project, clip_id: Id, new_start: f64) {
             *in_point = (*in_point + delta * c.speed).max(0.0);
         }
     }
-    shift_keys(&mut c.transform, -delta);
+    c.shift_keys(-delta);
 }
 
 /// Trim the tail of a clip so it ends at `new_end`.
@@ -272,34 +272,6 @@ pub fn trim_end(project: &mut Project, clip_id: Id, new_end: f64) {
         e = e.min(clip.start + maxd);
     }
     project.tracks[ti].clips[ci].duration = e - clip.start;
-}
-
-fn shift_keys(t: &mut Transform, dt: f64) {
-    for p in TransformProp::ALL {
-        for k in &mut t.get_mut(p).keys {
-            k.t += dt;
-        }
-    }
-}
-
-fn split_keys(p: &Param, at: f64) -> (Param, Param) {
-    let mut left = p.clone();
-    let mut right = p.clone();
-    if p.is_animated() {
-        let v = crate::anim::eval_param(p, at);
-        left.keys.retain(|k| k.t <= at);
-        right.keys.retain(|k| k.t >= at);
-        for k in &mut right.keys {
-            k.t -= at;
-        }
-        if left.keys.last().map(|k| (k.t - at).abs() > EPS).unwrap_or(false) {
-            left.keys.push(Keyframe { t: at, v, ease: Ease::Linear });
-        }
-        if right.keys.first().map(|k| k.t.abs() > EPS).unwrap_or(false) {
-            right.keys.insert(0, Keyframe { t: 0.0, v, ease: Ease::Linear });
-        }
-    }
-    (left, right)
 }
 
 /// Split a clip at timeline time `t`. Returns the id of the new right-hand clip.
@@ -326,11 +298,8 @@ pub fn split_clip(project: &mut Project, clip_id: Id, t: f64) -> Option<Id> {
             *in_point += local * clip.speed;
         }
     }
-    for p in TransformProp::ALL {
-        let (l, r) = split_keys(clip.transform.get(p), local);
-        *left.transform.get_mut(p) = l;
-        *right.transform.get_mut(p) = r;
-    }
+    left.crop_keys(0.0, local);
+    right.crop_keys(local, f64::INFINITY);
     left.anim_out = None;
     left.audio_fade_out = 0.0;
     right.anim_in = None;
@@ -460,17 +429,11 @@ pub fn freeze_frame(project: &mut Project, clip_id: Id, t: f64, dur: f64) -> Opt
     f.start = t;
     f.duration = dur;
     f.freeze = true;
-    f.volume = 0.0;
     f.transition_in = None;
     f.anim_in = None;
     f.anim_out = None;
-    f.transform = Transform {
-        x: Param::new(crate::anim::eval_param(&clip.transform.x, t - clip.start)),
-        y: Param::new(crate::anim::eval_param(&clip.transform.y, t - clip.start)),
-        scale: Param::new(crate::anim::eval_param(&clip.transform.scale, t - clip.start)),
-        rotation: Param::new(crate::anim::eval_param(&clip.transform.rotation, t - clip.start)),
-        opacity: Param::new(crate::anim::eval_param(&clip.transform.opacity, t - clip.start)),
-    };
+    f.bake_keys(t - clip.start);
+    f.volume = 0.0;
     if let ClipContent::Media { in_point, .. } = &mut f.content {
         *in_point = src;
     }
@@ -631,5 +594,34 @@ mod tests {
         let fc = p.clip(f).unwrap();
         assert!(fc.freeze && (fc.in_point() - 4.0).abs() < 1e-6);
         assert!((p.duration() - 12.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn keyframes_survive_split_and_reach_audio() {
+        use crate::keys::AnimProp;
+        let (mut p, m) = project_with_video(10.0);
+        let c = append_media(&mut p, m).unwrap();
+        {
+            let clip = p.clip_mut(c).unwrap();
+            clip.set_key(AnimProp::Volume, 0.0, 1.0);
+            clip.set_key(AnimProp::Volume, 8.0, 0.0);
+            clip.set_curve_at(0.0, Ease::Linear, None);
+            clip.set_key(AnimProp::Brightness, 2.0, 0.5);
+        }
+        let r = split_clip(&mut p, c, 4.0).unwrap();
+        let segs = crate::plan::audio_segments(&p);
+        let right = segs.iter().find(|s| s.clip_id == r).unwrap();
+        // Halfway between the 1.0 and 0.0 keys, on the right half of the split.
+        assert!((right.gain_at(4.0) - 0.5).abs() < 1e-3);
+        assert!((right.gain_at(6.0) - 0.25).abs() < 1e-3);
+        let left = segs.iter().find(|s| s.clip_id == c).unwrap();
+        assert!((left.gain_at(2.0) - 0.75).abs() < 1e-3);
+        // The single brightness key stays on the left half only.
+        assert_eq!(p.clip(c).unwrap().keys(AnimProp::Brightness).len(), 1);
+        assert!(p.clip(r).unwrap().value_at(AnimProp::Brightness, 1.0) == 0.5);
+        // Trimming the head shifts keyframes so the motion stays in place.
+        trim_start(&mut p, r, 5.0);
+        let seg = crate::plan::audio_segments(&p).into_iter().find(|s| s.clip_id == r).unwrap();
+        assert!((seg.gain_at(6.0) - 0.25).abs() < 1e-3);
     }
 }

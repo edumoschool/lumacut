@@ -16,6 +16,16 @@ pub fn ease(e: Ease, x: f32) -> f32 {
             }
         }
         Ease::Hold => 0.0,
+        Ease::Back => ease_out_back(x),
+        Ease::Bounce => ease_out_bounce(x),
+        Ease::Elastic => {
+            if x <= 0.0 || x >= 1.0 {
+                x
+            } else {
+                let c4 = std::f32::consts::TAU / 3.0;
+                2f32.powf(-10.0 * x) * ((x * 10.0 - 0.75) * c4).sin() + 1.0
+            }
+        }
     }
 }
 
@@ -52,27 +62,7 @@ pub fn ease_out_back(x: f32) -> f32 {
 
 /// Evaluate a parameter at clip-local time `t`.
 pub fn eval_param(p: &Param, t: f64) -> f32 {
-    let keys = &p.keys;
-    match keys.len() {
-        0 => p.value,
-        1 => keys[0].v,
-        _ => {
-            if t <= keys[0].t {
-                return keys[0].v;
-            }
-            let last = keys[keys.len() - 1];
-            if t >= last.t {
-                return last.v;
-            }
-            let i = keys.partition_point(|k| k.t <= t);
-            let a = keys[i - 1];
-            let b = keys[i];
-            let span = (b.t - a.t).max(1e-9);
-            let x = ((t - a.t) / span) as f32;
-            let w = ease(a.ease, x);
-            a.v + (b.v - a.v) * w
-        }
-    }
+    crate::keys::eval_keys(&p.keys, t, p.value)
 }
 
 /// Insert or replace a keyframe at clip-local time `t`.
@@ -81,7 +71,7 @@ pub fn set_key(p: &mut Param, t: f64, v: f32) {
         k.v = v;
     } else {
         let i = p.keys.partition_point(|k| k.t < t);
-        p.keys.insert(i, Keyframe { t, v, ease: Ease::EaseInOut });
+        p.keys.insert(i, Keyframe::new(t, v));
     }
 }
 
@@ -532,8 +522,8 @@ mod tests {
     #[test]
     fn keyframes_interpolate() {
         let mut p = Param::new(0.0);
-        p.keys.push(Keyframe { t: 0.0, v: 0.0, ease: Ease::Linear });
-        p.keys.push(Keyframe { t: 2.0, v: 10.0, ease: Ease::Linear });
+        p.keys.push(Keyframe { t: 0.0, v: 0.0, ease: Ease::Linear, curve: None });
+        p.keys.push(Keyframe { t: 2.0, v: 10.0, ease: Ease::Linear, curve: None });
         assert!((eval_param(&p, 1.0) - 5.0).abs() < 1e-5);
         assert_eq!(eval_param(&p, -1.0), 0.0);
         assert_eq!(eval_param(&p, 3.0), 10.0);
